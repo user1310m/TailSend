@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build-test:
-    name: Build, test and publish
+    name: Build, test and package
     runs-on: windows-latest
 
     steps:
@@ -23,13 +23,31 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
-      - name: Build, test and publish
+      - name: Install Inno Setup
         shell: pwsh
-        run: ./build.ps1
+        run: |
+          $url = 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe'
+          $installer = Join-Path $env:RUNNER_TEMP 'innosetup-7.1.1-x64.exe'
+          Invoke-WebRequest -Uri $url -OutFile $installer
+          $hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne '8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0') {
+              throw "Unexpected Inno Setup hash: $hash"
+          }
+          Start-Process -FilePath $installer -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-' -Wait
+          $iscc = Get-ChildItem -Path 'C:\Program Files\Inno Setup*\ISCC.exe','C:\Program Files (x86)\Inno Setup*\ISCC.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $iscc) { throw 'ISCC.exe not found after installing Inno Setup.' }
+          Write-Host "ISCC: $($iscc.FullName)"
 
-      - name: Upload TailSend.exe
+      - name: Build, test and package
+        shell: pwsh
+        run: ./build.ps1 -Installer
+
+      - name: Upload packages
         uses: actions/upload-artifact@v4
         with:
-          name: TailSend-win-x64
-          path: dist/TailSend.exe
+          name: TailSend-packages
+          path: |
+            dist/TailSend-*.zip
+            dist/TailSend-Setup-*.exe
+            dist/SHA256SUMS.txt
           if-no-files-found: error

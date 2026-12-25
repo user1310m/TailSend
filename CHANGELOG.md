@@ -7,6 +7,27 @@
 
 Планируемые изменения.
 
+## [1.4.0] — 2026-12-25
+
+ARM64-сборки и установщики.
+
+### Добавлено
+
+- ARM64-сборки `TailSend.exe` и `TailSend.Cli.exe` для Windows 11 ARM64.
+- Установщики Inno Setup для x64 и ARM64: установка для текущего пользователя,
+  ярлыки в меню «Пуск», необязательный ярлык рабочего стола, пункт «Открыть в
+  TailSend» в контекстном меню Проводника (задача установщика) и удаление.
+- Портативные ZIP-архивы для x64 и ARM64 с обоими EXE, README, LICENSE и
+  CHANGELOG.
+- `SHA256SUMS.txt` для установщиков и архивов.
+
+### Изменено
+
+- `build.ps1` собирает обе архитектуры, создаёт ZIP-архивы и с ключом `-Installer`
+  собирает установщики через Inno Setup 7.
+- CI и релизный workflow устанавливают Inno Setup 7.1.1 с проверкой SHA-256 и
+  собирают пакеты; релиз прикладывает четыре пакета и `SHA256SUMS.txt`.
+
 ## [1.3.0] — 2026-12-25
 
 Консольный режим и интеграция с Проводником.
@@ -95,7 +116,8 @@
 - Набор из 10 автотестов с отдельной тестовой заглушкой `tailscale.exe`.
 - CI для Windows, шаблоны Issue/PR, политика безопасности и руководство для участников.
 
-[Не выпущено]: https://github.com/user1310m/TailSend/compare/v1.3.0...HEAD
+[Не выпущено]: https://github.com/user1310m/TailSend/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/user1310m/TailSend/releases/tag/v1.4.0
 [1.3.0]: https://github.com/user1310m/TailSend/releases/tag/v1.3.0
 [1.2.1]: https://github.com/user1310m/TailSend/releases/tag/v1.2.1
 [1.2.0]: https://github.com/user1310m/TailSend/releases/tag/v1.2.0

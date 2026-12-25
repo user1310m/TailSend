@@ -45,24 +45,30 @@ TailSend — небольшая Windows-программа, которая по�
   вручную.
 - Понятные сообщения об ошибках: Tailscale не запущен, CLI недоступен, файл
   не найден, Taildrop отклонил отправку.
-- Переносимые single-file EXE для Windows 10/11 x64: графический `TailSend.exe`
-  и консольный `TailSend.Cli.exe`; .NET, Python и отдельный приёмник не нужны.
+- Переносимые single-file EXE для Windows 10/11 x64 и Windows 11 ARM64:
+  графический `TailSend.exe` и консольный `TailSend.Cli.exe`; .NET, Python и
+  отдельный приёмник не нужны.
+- Установщики Inno Setup для x64 и ARM64: установка для текущего пользователя,
+  ярлыки, удаление и необязательный пункт «Открыть в TailSend» в контекстном меню
+  Проводника.
 
 ## Скачать
 
-Готовый файл — на странице
-[**Releases → v1.3.0**](https://github.com/user1310m/TailSend/releases/tag/v1.3.0).
-В релизе два файла: `TailSend.exe` (графический, около 47 МБ) и `TailSend.Cli.exe`
-(консольный, около 36 МБ). Устанавливать их не нужно.
-Контрольная сумма SHA-256 приложена рядом в файле `SHA256SUMS.txt`.
+Готовые пакеты — на странице
+[**Releases → v1.4.0**](https://github.com/user1310m/TailSend/releases/tag/v1.4.0):
 
-> EXE не подписан сертификатом. Windows SmartScreen может показать
-> предупреждение при первом запуске. Для распространения сборку можно подписать
-> собственным сертификатом.
+- `TailSend-Setup-1.4.0-x64.exe` — установщик для Windows 10/11 x64;
+- `TailSend-Setup-1.4.0-arm64.exe` — установщик для Windows 11 ARM64;
+- `TailSend-1.4.0-win-x64.zip` и `TailSend-1.4.0-win-arm64.zip` — переносимые
+  архивы с `TailSend.exe`, `TailSend.Cli.exe`, README, LICENSE и CHANGELOG.
+
+Контрольная сумма SHA-256 всех установщиков и архивов приложена в
+`SHA256SUMS.txt`. Установщики и EXE не подписаны сертификатом: Windows
+SmartScreen может предупредить при первом запуске.
 
 ## Требования
 
-- Windows 10 или Windows 11, 64-битная;
+- Windows 10/11 x64 — для x64-сборки; Windows 11 ARM64 — для ARM64-сборки;
 - установленный и запущенный [Tailscale для Windows](https://tailscale.com/download),
   подключённый к вашей сети tailnet;
 - на устройстве-получателе включён **Taildrop** и запущен клиент Tailscale;
@@ -194,9 +200,15 @@ cd TailSend
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-Скрипт собирает тестовую заглушку и тесты, запускает их, затем публикует
-self-contained single-file `dist\TailSend.exe` и `dist\TailSend.Cli.exe`, после
-чего создаёт общий `dist\SHA256SUMS.txt`.
+Скрипт собирает тестовую заглушку и тесты, запускает их, затем для `win-x64` и
+`win-arm64` публикует self-contained single-file `TailSend.exe` и
+`TailSend.Cli.exe` в `dist\<архитектура>`, создаёт портативные ZIP-архивы и
+`dist\SHA256SUMS.txt`.
+
+С ключом `-Installer` скрипт дополнительно собирает установщики Inno Setup
+`TailSend-Setup-<версия>-x64.exe` и `-arm64.exe`. Нужен Inno Setup 7
+(`ISCC.exe` в `PATH` или в `Program Files`); можно передать путь явно:
+`.\build.ps1 -Installer -InnoSetupPath "C:\...\ISCC.exe"`.
 
 - Если в проекте есть папка `.packages\source` с `.nupkg`, скрипт использует её
   как локальный источник пакетов, а `.packages\global` — как кэш. Эти папки не
@@ -205,26 +217,21 @@ self-contained single-file `dist\TailSend.exe` и `dist\TailSend.Cli.exe`, по�
 - При необходимости резолвер workload-компонентов отключается только для
   процесса сборки; это не меняет системные настройки.
 
-Ручная публикация:
-
-```powershell
-dotnet restore src\TailSend.App\TailSend.App.csproj -r win-x64 -p:SelfContained=true `
-  -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
-  -p:EnableCompressionInSingleFile=true
-dotnet publish src\TailSend.App\TailSend.App.csproj -c Release -r win-x64 `
-  --self-contained true --no-restore -p:PublishSingleFile=true `
-  -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true `
-  -p:DebugType=None -p:DebugSymbols=false -o dist
-```
+Установщики создают ярлыки в меню «Пуск», необязательный ярлык рабочего стола и
+по умолчанию пункт «Открыть в TailSend» в контекстном меню Проводника (задачу
+можно снять в установщике). Установка идёт для текущего пользователя, без
+администратора.
 
 ### Автоматический релиз
 
-При отправке тега вида `v1.3.0` workflow
+При отправке тега вида `v1.4.0` workflow
 [`.github/workflows/release.yml`](.github/workflows/release.yml) на Windows
-запускает `build.ps1`, затем создаёт GitHub Release и прикладывает
-`TailSend.exe`, `TailSend.Cli.exe` и `SHA256SUMS.txt`. Текст примечаний берётся из
-`docs/releases/<тег>.md`. Перед тегом версия в `TailSend.App.csproj` и
-`CHANGELOG.md` должна соответствовать тегу.
+устанавливает Inno Setup 7.1.1 с проверкой SHA-256, запускает
+`build.ps1 -Installer`, затем создаёт GitHub Release и прикладывает оба
+установщика, оба ZIP-архива и `SHA256SUMS.txt`. Текст примечаний берётся из
+`docs/releases/<тег>.md`. Перед тегом версия в `TailSend.App.csproj`,
+`TailSend.Core.csproj`, `TailSend.Cli.csproj` и `CHANGELOG.md` должна
+соответствовать тегу.
 
 ## Тесты
 
@@ -259,6 +266,7 @@ TailSend/
 ├── .github/                  CI, релизный workflow, шаблоны Issue и Pull Request
 ├── docs/screenshot.png       снимок интерфейса для README
 ├── docs/releases/            примечания к релизам
+├── installer/TailSend.iss    сценарий установщика Inno Setup
 ├── scripts/make_icon.py      генератор иконки приложения
 ├── src/
 │   ├── TailSend.Core/        разбор целей, вызов CLI, очередь, ZIP-архивы, настройки
@@ -280,7 +288,12 @@ TailSend/
 ## Проверено
 
 - `build.ps1`: сборка Release без предупреждений, 20 из 20 тестов, публикация
-  `TailSend.exe` и `TailSend.Cli.exe`.
+  `TailSend.exe` и `TailSend.Cli.exe` для x64 и ARM64, два ZIP-архива и
+  `SHA256SUMS.txt`.
+- CI с ключом `-Installer`: Inno Setup 7.1.1 собирает установщики x64 и ARM64.
+- PE-заголовки ARM64-файлов проверены как ARM64; запуск на физическом ARM64-
+  устройстве в среде сборки не выполнялся.
+- Контрольные суммы скачанных ассетов релиза совпадают с `SHA256SUMS.txt`.
 - Опубликованный `TailSend.Cli.exe` проверен с заглушкой Tailscale: `list`,
   отправка на два устройства, папка в ZIP и четыре успешные пары.
 - UI-прогон: `--add` добавляет файл при запуске; кнопка и меню «Проводник…»
