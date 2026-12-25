@@ -10,6 +10,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("Разбор целей Taildrop", Tests.ParseTargets),
     ("Аргумент цели для IPv4 и IPv6", Tests.FormatTargetArgument),
     ("Сохранение и загрузка настроек", Tests.SettingsRoundTrip),
+    ("Настройки: путь переопределяется переменной окружения", Tests.SettingsPathCanBeOverridden),
     ("Поиск tailscale.exe по переменной окружения", Tests.LocatorUsesOverride),
     ("Получение целей через заглушку tailscale.exe", Tests.FakeListsTargets),
     ("Ошибка подключения к tailscaled", Tests.FriendlyConnectionError),
@@ -87,13 +88,40 @@ internal static class Tests
         using var temp = new TempDirectory();
         var store = new SettingsStore(Path.Combine(temp.DirectoryPath, "nested", "settings.json"));
         var expectedPath = @"C:\Fake\Tailscale\tailscale.exe";
+        var expectedTargets = new List<string> { "100.64.0.2", "fd7a:115c:a1e0::1" };
 
-        store.Save(new AppSettings { TailscalePath = expectedPath });
+        store.Save(new AppSettings
+        {
+            TailscalePath = expectedPath,
+            WindowWidth = 1024,
+            WindowHeight = 768,
+            LastTargetAddresses = expectedTargets
+        });
         var loaded = store.Load();
 
         Check.Equal(expectedPath, loaded.TailscalePath, "путь к CLI сохранён");
+        Check.True(loaded.WindowWidth == 1024, "ширина окна сохранена");
+        Check.True(loaded.WindowHeight == 768, "высота окна сохранена");
+        Check.Equal(string.Join(",", expectedTargets), string.Join(",", loaded.LastTargetAddresses ?? []),
+            "последние отмеченные устройства сохранены");
         Check.True(File.Exists(store.FilePath), "файл настроек создан");
         return Task.CompletedTask;
+    }
+
+    public static Task SettingsPathCanBeOverridden()
+    {
+        using var temp = new TempDirectory();
+        var customPath = Path.Combine(temp.DirectoryPath, "custom", "settings.json");
+
+        return TestEnvironment.WithVariablesAsync(
+            new Dictionary<string, string?> { ["TAILSEND_SETTINGS_PATH"] = customPath },
+            () =>
+            {
+                var store = SettingsStore.CreateDefault();
+                Check.Equal(Path.GetFullPath(customPath), Path.GetFullPath(store.FilePath),
+                    "CreateDefault использует TAILSEND_SETTINGS_PATH");
+                return Task.CompletedTask;
+            });
     }
 
     public static async Task LocatorUsesOverride()

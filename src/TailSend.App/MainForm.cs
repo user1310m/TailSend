@@ -1,3 +1,4 @@
+using System.Drawing;
 using System.Windows.Forms;
 using TailSend.Core;
 
@@ -13,6 +14,9 @@ public sealed partial class MainForm : Form
     private readonly HashSet<string> _temporaryFiles = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _archiveSources = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<TransferItem> _failedItems = [];
+    private readonly NotifyIcon _trayIcon = new();
+    private readonly ContextMenuStrip _trayMenu = new();
+    private readonly System.Windows.Forms.Timer _refreshTimer = new() { Interval = 30_000 };
 
     private string? _cliPath;
     private TailscaleClient? _client;
@@ -21,7 +25,9 @@ public sealed partial class MainForm : Form
     private bool _sending;
     private bool _archiving;
     private bool _targetsLoadedOnce;
+    private bool _lastSilentRefreshFailed;
     private CancellationTokenSource? _sendStopCts;
+    private Icon? _ownedTrayIcon;
 
     public MainForm()
     {
@@ -29,7 +35,10 @@ public sealed partial class MainForm : Form
         _settings = _settingsStore.Load();
 
         InitializeComponent();
+        ApplySavedWindowSettings();
+        InitializeTrayIcon();
         ConfigureClientFromSettings();
+        _refreshTimer.Tick += RefreshTimer_Tick;
 
         _refreshButton.Click += RefreshButton_Click;
         _settingsButton.Click += SettingsButton_Click;
@@ -60,6 +69,10 @@ public sealed partial class MainForm : Form
         AdjustFileColumns();
         AppendLog("TailSend запущен.");
         await RefreshTargetsAsync();
+        if (!IsDisposed && !_refreshTimer.Enabled)
+        {
+            _refreshTimer.Start();
+        }
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
@@ -80,13 +93,127 @@ public sealed partial class MainForm : Form
             return;
         }
 
+        SaveWindowAndTargetSettings();
         base.OnFormClosing(e);
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
+        _refreshTimer.Stop();
+        _refreshTimer.Dispose();
+        _trayIcon.Visible = false;
+        _trayIcon.Dispose();
+        _trayMenu.Dispose();
+        _ownedTrayIcon?.Dispose();
         CleanupTemporaryFiles();
         base.OnFormClosed(e);
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        if (WindowState == FormWindowState.Minimized && _trayIcon.Visible && Visible)
+        {
+            Hide();
+            ShowInTaskbar = false;
+            _trayIcon.ShowBalloonTip(
+                2500,
+                "TailSend",
+                "Программа свёрнута в область уведомлений. Двойной щелчок по значку откроет окно.",
+                ToolTipIcon.Info);
+        }
+    }
+
+    private void ApplySavedWindowSettings()
+    {
+        if (_settings.WindowWidth is not int width || _settings.WindowHeight is not int height)
+        {
+            return;
+        }
+
+        var maxWidth = Math.Max(MinimumSize.Width, SystemInformation.WorkingArea.Width);
+        var maxHeight = Math.Max(MinimumSize.Height, SystemInformation.WorkingArea.Height);
+        Size = new Size(
+            Math.Clamp(width, MinimumSize.Width, maxWidth),
+            Math.Clamp(height, MinimumSize.Height, maxHeight));
+    }
+
+    private void InitializeTrayIcon()
+    {
+        _trayMenu.Items.Add("Открыть TailSend", null, (_, _) => RestoreFromTray());
+        _trayMenu.Items.Add(new ToolStripSeparator());
+        _trayMenu.Items.Add("Выход", null, (_, _) => ExitFromTray());
+        _trayIcon.ContextMenuStrip = _trayMenu;
+        _trayIcon.Text = "TailSend — отправка файлов через Taildrop";
+
+        if (Icon is not null)
+        {
+            _trayIcon.Icon = Icon;
+        }
+        else
+        {
+            _ownedTrayIcon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            _trayIcon.Icon = _ownedTrayIcon ?? SystemIcons.Application;
+        }
+
+        _trayIcon.DoubleClick += (_, _) => RestoreFromTray();
+        _trayIcon.Visible = true;
+    }
+
+    private void RestoreFromTray()
+    {
+        if (!Visible)
+        {
+            ShowInTaskbar = true;
+            Show();
+        }
+
+        if (WindowState == FormWindowState.Minimized)
+        {
+            WindowState = FormWindowState.Normal;
+        }
+
+        Activate();
+        BringToFront();
+    }
+
+    private void ExitFromTray()
+    {
+        if (_sending || _archiving)
+        {
+            RestoreFromTray();
+            _statusLabel.Text = "Дождитесь завершения текущей операции перед выходом.";
+            return;
+        }
+
+        Close();
+    }
+
+    private void SaveWindowAndTargetSettings()
+    {
+        var bounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+        if (bounds.Width >= MinimumSize.Width && bounds.Height >= MinimumSize.Height)
+        {
+            _settings.WindowWidth = bounds.Width;
+            _settings.WindowHeight = bounds.Height;
+        }
+
+        if (_targetList.Items.Count > 0)
+        {
+            _settings.LastTargetAddresses = GetCheckedTargets()
+                .Select(target => target.Address)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        try
+        {
+            _settingsStore.Save(_settings);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            // Закрытие не должно блокироваться из-за недоступного файла настроек.
+        }
     }
 
     private void ConfigureClientFromSettings()
@@ -114,7 +241,7 @@ public sealed partial class MainForm : Form
         _transferQueue = new TransferQueue(_client);
     }
 
-    private async Task RefreshTargetsAsync()
+    private async Task RefreshTargetsAsync(bool silent = false)
     {
         if (_sending || _loadingTargets || _archiving)
         {
@@ -135,7 +262,10 @@ public sealed partial class MainForm : Form
         }
 
         _loadingTargets = true;
-        _targetStatusLabel.Text = "Получаю список устройств…";
+        if (!silent)
+        {
+            _targetStatusLabel.Text = "Получаю список устройств…";
+        }
         UpdateControls();
 
         try
@@ -148,6 +278,11 @@ public sealed partial class MainForm : Form
 
             var wasLoaded = _targetsLoadedOnce;
             var previouslyChecked = GetCheckedTargetAddresses();
+            var preferredTargets = wasLoaded
+                ? previouslyChecked
+                : new HashSet<string>(
+                    _settings.LastTargetAddresses ?? [],
+                    StringComparer.OrdinalIgnoreCase);
             _targetList.BeginUpdate();
             try
             {
@@ -157,17 +292,15 @@ public sealed partial class MainForm : Form
                     _targetList.Items.Add(target);
                 }
 
-                if (wasLoaded)
+                for (var index = 0; index < targets.Count; index++)
                 {
-                    for (var index = 0; index < targets.Count; index++)
+                    if (preferredTargets.Contains(targets[index].Address))
                     {
-                        if (previouslyChecked.Contains(targets[index].Address))
-                        {
-                            _targetList.SetItemChecked(index, true);
-                        }
+                        _targetList.SetItemChecked(index, true);
                     }
                 }
-                else if (_targetList.Items.Count > 0)
+
+                if (!wasLoaded && _targetList.CheckedItems.Count == 0 && _targetList.Items.Count > 0)
                 {
                     _targetList.SetItemChecked(0, true);
                 }
@@ -176,14 +309,23 @@ public sealed partial class MainForm : Form
             {
                 _targetList.EndUpdate();
             }
-            _targetsLoadedOnce = true;
+            _targetsLoadedOnce = targets.Count > 0;
+
+            if (silent && _lastSilentRefreshFailed)
+            {
+                AppendLog("Список устройств снова доступен.");
+            }
+            _lastSilentRefreshFailed = false;
 
             var unavailable = targets.Count(target => target.Availability != TaildropAvailability.Online);
             if (targets.Count == 0)
             {
                 _targetStatusLabel.Text =
                     "Доступных для Taildrop устройств нет. Проверьте Tailscale и включён ли Taildrop на получателе.";
-                AppendLog("Устройства для получения файлов не найдены.");
+                if (!silent)
+                {
+                    AppendLog("Устройства для получения файлов не найдены.");
+                }
             }
             else
             {
@@ -191,7 +333,10 @@ public sealed partial class MainForm : Form
                     ? $"Доступно устройств: {targets.Count}. Отметьте одно или несколько."
                     : $"Доступно устройств: {targets.Count}. Отметьте одно или несколько. "
                         + $"Офлайн или статус неизвестен: {unavailable}.";
-                AppendLog($"Получен список устройств: {targets.Count}.");
+                if (!silent)
+                {
+                    AppendLog($"Получен список устройств: {targets.Count}.");
+                }
             }
         }
         catch (TailscaleException ex)
@@ -201,10 +346,17 @@ public sealed partial class MainForm : Form
                 return;
             }
 
-            _targetList.Items.Clear();
-            _targetsLoadedOnce = false;
-            _targetStatusLabel.Text = "Не удалось получить список устройств — подробности в журнале.";
-            AppendLog("Ошибка получения списка устройств: " + ex.Message);
+            if (silent)
+            {
+                ReportSilentRefreshFailure(ex.Message);
+            }
+            else
+            {
+                _targetList.Items.Clear();
+                _targetsLoadedOnce = false;
+                _targetStatusLabel.Text = "Не удалось получить список устройств — подробности в журнале.";
+                AppendLog("Ошибка получения списка устройств: " + ex.Message);
+            }
         }
         catch (Exception ex)
         {
@@ -213,10 +365,17 @@ public sealed partial class MainForm : Form
                 return;
             }
 
-            _targetList.Items.Clear();
-            _targetsLoadedOnce = false;
-            _targetStatusLabel.Text = "Непредвиденная ошибка при получении списка устройств.";
-            AppendLog("Непредвиденная ошибка при получении списка устройств: " + ex.Message);
+            if (silent)
+            {
+                ReportSilentRefreshFailure(ex.Message);
+            }
+            else
+            {
+                _targetList.Items.Clear();
+                _targetsLoadedOnce = false;
+                _targetStatusLabel.Text = "Непредвиденная ошибка при получении списка устройств.";
+                AppendLog("Непредвиденная ошибка при получении списка устройств: " + ex.Message);
+            }
         }
         finally
         {
@@ -226,6 +385,27 @@ public sealed partial class MainForm : Form
                 UpdateControls();
             }
         }
+    }
+
+    private void ReportSilentRefreshFailure(string message)
+    {
+        var firstFailure = !_lastSilentRefreshFailed;
+        _lastSilentRefreshFailed = true;
+        _targetStatusLabel.Text = "Не удалось автоматически обновить список устройств — подробности в журнале.";
+        if (firstFailure)
+        {
+            AppendLog("Автоматическое обновление списка устройств не удалось: " + message);
+        }
+    }
+
+    private async void RefreshTimer_Tick(object? sender, EventArgs e)
+    {
+        if (_client is null || _sending || _archiving || _loadingTargets)
+        {
+            return;
+        }
+
+        await RefreshTargetsAsync(silent: true);
     }
 
     private async void RefreshButton_Click(object? sender, EventArgs e)
@@ -871,6 +1051,17 @@ public sealed partial class MainForm : Form
             _statusLabel.Text = $"Завершено: успешных отправок — {succeeded}, ошибок — {failed}.";
             AppendLog($"Готово. Успешно: {succeeded}, ошибок: {failed}.");
         }
+
+        var notificationText = result.WasStopped
+            ? $"Отправка остановлена. Успешно: {succeeded}, ошибок: {failed}, не отправлено: {notSent}."
+            : failed == 0
+                ? $"Отправка завершена. Успешно: {succeeded}."
+                : $"Отправка завершена. Успешно: {succeeded}, ошибок: {failed}.";
+        _trayIcon.ShowBalloonTip(
+            4000,
+            "TailSend",
+            notificationText,
+            result.WasStopped || failed > 0 ? ToolTipIcon.Warning : ToolTipIcon.Info);
     }
 
     private void HandleTransferProgress(TransferProgress progress)

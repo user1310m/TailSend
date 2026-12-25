@@ -6,6 +6,9 @@ namespace TailSend.Core;
 public sealed class AppSettings
 {
     public string? TailscalePath { get; set; }
+    public int? WindowWidth { get; set; }
+    public int? WindowHeight { get; set; }
+    public List<string> LastTargetAddresses { get; set; } = [];
 }
 
 public sealed class SettingsStore
@@ -24,6 +27,12 @@ public sealed class SettingsStore
 
     public static SettingsStore CreateDefault()
     {
+        var overridePath = Environment.GetEnvironmentVariable("TAILSEND_SETTINGS_PATH");
+        if (!string.IsNullOrWhiteSpace(overridePath))
+        {
+            return new SettingsStore(overridePath);
+        }
+
         var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         return new SettingsStore(Path.Combine(localAppData, "TailSend", "settings.json"));
     }
