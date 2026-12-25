@@ -84,6 +84,8 @@ try {
 
     $file = Get-Item -LiteralPath $exe
     $hash = Get-FileHash -LiteralPath $exe -Algorithm SHA256
+    $checksumPath = Join-Path $dist 'SHA256SUMS.txt'
+    [IO.File]::WriteAllText($checksumPath, "$($hash.Hash.ToLowerInvariant())  TailSend.exe`n", [Text.Encoding]::ASCII)
     Write-Host ''
     Write-Host "Done: $($file.FullName)"
     Write-Host ("Size: {0:N1} MB" -f ($file.Length / 1MB))

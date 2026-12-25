@@ -44,6 +44,22 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 4. Проверьте, что `build.ps1` завершается успешно.
 5. Опишите в PR, что изменено, зачем и как проверено. Отметьте пункты в шаблоне.
 
+## Релизы
+
+1. Обновите версию в `src/TailSend.App/TailSend.App.csproj`.
+2. Перенесите изменения из «Не выпущено» в `CHANGELOG.md` и добавьте ссылку на тег.
+3. Создайте `docs/releases/vX.Y.Z.md` с примечаниями к релизу.
+4. После успешного CI на `main` создайте тег `vX.Y.Z` и отправьте его:
+
+   ```powershell
+   git tag vX.Y.Z
+   git push origin vX.Y.Z
+   ```
+
+Workflow `release.yml` соберёт проект, запустит тесты и опубликует GitHub Release
+с `TailSend.exe` и `SHA256SUMS.txt`. Не создавайте релиз вручную для тега, если
+workflow уже запущен.
+
 ## Стиль
 
 - Язык интерфейса, сообщений об ошибках, README и документации — русский.

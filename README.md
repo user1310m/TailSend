@@ -41,8 +41,9 @@ TailSend — небольшая Windows-программа, которая по�
 ## Скачать
 
 Готовый файл — на странице
-[**Releases → v1.0.0**](https://github.com/user1310m/TailSend/releases/tag/v1.0.0).
+[**Releases → v1.1.0**](https://github.com/user1310m/TailSend/releases/tag/v1.1.0).
 Это `TailSend.exe` размером около 47 МБ; устанавливать его не нужно.
+Контрольная сумма SHA-256 приложена рядом в файле `SHA256SUMS.txt`.
 
 > EXE не подписан сертификатом. Windows SmartScreen может показать
 > предупреждение при первом запуске. Для распространения сборку можно подписать
@@ -142,7 +143,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
 Скрипт собирает тестовую заглушку и тесты, запускает их, затем публикует
-self-contained single-file приложение в `dist\TailSend.exe`.
+self-contained single-file приложение в `dist\TailSend.exe` и создаёт
+`dist\SHA256SUMS.txt`.
 
 - Если в проекте есть папка `.packages\source` с `.nupkg`, скрипт использует её
   как локальный источник пакетов, а `.packages\global` — как кэш. Эти папки не
@@ -162,6 +164,15 @@ dotnet publish src\TailSend.App\TailSend.App.csproj -c Release -r win-x64 `
   -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true `
   -p:DebugType=None -p:DebugSymbols=false -o dist
 ```
+
+### Автоматический релиз
+
+При отправке тега вида `v1.1.0` workflow
+[`.github/workflows/release.yml`](.github/workflows/release.yml) на Windows
+запускает `build.ps1`, затем создаёт GitHub Release и прикладывает
+`TailSend.exe` и `SHA256SUMS.txt`. Текст примечаний берётся из
+`docs/releases/<тег>.md`. Перед тегом версия в `TailSend.App.csproj` и
+`CHANGELOG.md` должна соответствовать тегу.
 
 ## Тесты
 
@@ -190,11 +201,12 @@ dotnet publish src\TailSend.App\TailSend.App.csproj -c Release -r win-x64 `
 
 ```text
 TailSend/
-├── .github/                  CI, шаблоны Issue и Pull Request
+├── .github/                  CI, релизный workflow, шаблоны Issue и Pull Request
 ├── docs/screenshot.png       снимок интерфейса для README
+├── docs/releases/            примечания к релизам
 ├── scripts/make_icon.py      генератор иконки приложения
 ├── src/
-│   ├── TailSend.Core/        разбор целей, вызов CLI, пакетная отправка, настройки
+│   ├── TailSend.Core/        разбор целей, вызов CLI, очередь, ZIP-архивы, настройки
 │   ├── TailSend.App/         WinForms-интерфейс Windows
 │   ├── TailSend.FakeTailscale/  тестовая заглушка tailscale.exe
 │   └── TailSend.Tests/       консольный набор тестов без внешних пакетов
@@ -221,11 +233,8 @@ TailSend/
   понятное сообщение в журнале.
 - Опубликованный EXE запускается отдельно от отладочной сборки и открывает
   главное окно.
-
-Реальная отправка на другое устройство Tailscale в ходе разработки не
-выполнялась: в окружении сборки локальный `tailscaled` был недоступен
-(`Access is denied`). Перед использованием в рабочей сети проверьте отправку
-небольшого тестового файла на своё устройство.
+- Ручная проверка реальной отправки файлов на устройство Tailscale прошла
+  успешно.
 
 ## Участие в разработке
 
