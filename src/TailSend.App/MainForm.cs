@@ -8,12 +8,17 @@ public sealed partial class MainForm : Form
     private readonly SettingsStore _settingsStore;
     private readonly AppSettings _settings;
     private readonly List<string> _files = [];
+    private readonly FolderArchiver _folderArchiver =
+        new(Path.Combine(Path.GetTempPath(), "TailSend", "outbox"));
+    private readonly HashSet<string> _temporaryFiles = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> _archiveSources = new(StringComparer.OrdinalIgnoreCase);
 
     private string? _cliPath;
     private TailscaleClient? _client;
     private BatchSender? _batchSender;
     private bool _loadingTargets;
     private bool _sending;
+    private bool _archiving;
     private CancellationTokenSource? _sendStopCts;
 
     public MainForm()
@@ -28,10 +33,17 @@ public sealed partial class MainForm : Form
         _settingsButton.Click += SettingsButton_Click;
         _targetCombo.SelectedIndexChanged += (_, _) => UpdateControls();
         _addButton.Click += AddButton_Click;
+        _addFolderButton.Click += AddFolderButton_Click;
         _removeButton.Click += RemoveButton_Click;
         _clearButton.Click += ClearButton_Click;
         _filesList.SelectedIndexChanged += (_, _) => UpdateControls();
         _filesList.Resize += (_, _) => AdjustFileColumns();
+        DragEnter += DragEnterHandler;
+        DragDrop += DragDropHandler;
+        _filesList.DragEnter += DragEnterHandler;
+        _filesList.DragDrop += DragDropHandler;
+        _filesHintLabel.DragEnter += DragEnterHandler;
+        _filesHintLabel.DragDrop += DragDropHandler;
         _sendButton.Click += SendButton_Click;
         _stopButton.Click += StopButton_Click;
 
@@ -56,7 +68,21 @@ public sealed partial class MainForm : Form
             return;
         }
 
+        if (_archiving)
+        {
+            e.Cancel = true;
+            _statusLabel.Text = "Идёт упаковка папки. Дождитесь завершения.";
+            AppendLog("Закрытие отложено: сначала дождитесь завершения упаковки папки.");
+            return;
+        }
+
         base.OnFormClosing(e);
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        CleanupTemporaryFiles();
+        base.OnFormClosed(e);
     }
 
     private void ConfigureClientFromSettings()
@@ -86,7 +112,7 @@ public sealed partial class MainForm : Form
 
     private async Task RefreshTargetsAsync()
     {
-        if (_sending || _loadingTargets)
+        if (_sending || _loadingTargets || _archiving)
         {
             return;
         }
@@ -199,7 +225,7 @@ public sealed partial class MainForm : Form
 
     private async void SettingsButton_Click(object? sender, EventArgs e)
     {
-        if (_sending || _loadingTargets)
+        if (_sending || _loadingTargets || _archiving)
         {
             return;
         }
@@ -258,9 +284,9 @@ public sealed partial class MainForm : Form
         }
     }
 
-    private void AddButton_Click(object? sender, EventArgs e)
+    private async void AddButton_Click(object? sender, EventArgs e)
     {
-        if (_sending || _loadingTargets)
+        if (_sending || _loadingTargets || _archiving)
         {
             return;
         }
@@ -278,14 +304,76 @@ public sealed partial class MainForm : Form
             return;
         }
 
-        var added = 0;
+        await AddPathsAsync(dialog.FileNames);
+    }
+
+    private async void AddFolderButton_Click(object? sender, EventArgs e)
+    {
+        if (_sending || _loadingTargets || _archiving)
+        {
+            return;
+        }
+
+        using var dialog = new FolderBrowserDialog
+        {
+            Description = "Выберите папку для отправки. Она будет упакована в ZIP-архив.",
+            UseDescriptionForTitle = true,
+            ShowNewFolderButton = false
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK)
+        {
+            return;
+        }
+
+        await AddPathsAsync([dialog.SelectedPath]);
+    }
+
+    private void DragEnterHandler(object? sender, DragEventArgs e)
+    {
+        if (_sending || _loadingTargets || _archiving)
+        {
+            e.Effect = DragDropEffects.None;
+            return;
+        }
+
+        e.Effect = e.Data?.GetDataPresent(DataFormats.FileDrop) == true
+            ? DragDropEffects.Copy
+            : DragDropEffects.None;
+    }
+
+    private async void DragDropHandler(object? sender, DragEventArgs e)
+    {
+        if (_sending || _loadingTargets || _archiving)
+        {
+            return;
+        }
+
+        if (e.Data?.GetData(DataFormats.FileDrop) is not string[] selectedPaths || selectedPaths.Length == 0)
+        {
+            return;
+        }
+
+        await AddPathsAsync(selectedPaths);
+    }
+
+    private async Task AddPathsAsync(IReadOnlyList<string> selectedPaths)
+    {
+        if (_sending || _loadingTargets || _archiving || selectedPaths.Count == 0)
+        {
+            return;
+        }
+
+        _archiving = true;
+        UpdateControls();
+
+        var addedFiles = 0;
+        var addedFolders = 0;
         var duplicates = 0;
         var unavailable = 0;
 
-        _filesList.BeginUpdate();
         try
         {
-            foreach (var selectedPath in dialog.FileNames)
+            foreach (var selectedPath in selectedPaths)
             {
                 string fullPath;
                 try
@@ -295,13 +383,66 @@ public sealed partial class MainForm : Form
                 catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
                 {
                     unavailable++;
-                    AppendLog($"Не удалось добавить файл «{selectedPath}»: {ex.Message}");
+                    AppendLog($"Не удалось добавить элемент «{selectedPath}»: {ex.Message}");
+                    continue;
+                }
+
+                if (Directory.Exists(fullPath))
+                {
+                    var sourceFolder = Path.TrimEndingDirectorySeparator(fullPath);
+                    if (_archiveSources.Values.Contains(sourceFolder, StringComparer.OrdinalIgnoreCase))
+                    {
+                        duplicates++;
+                        continue;
+                    }
+
+                    if (IsDriveRoot(sourceFolder))
+                    {
+                        unavailable++;
+                        AppendLog($"Нельзя отправить корень диска «{sourceFolder}». Выберите папку внутри него.");
+                        continue;
+                    }
+
+                    var folderName = Path.GetFileName(sourceFolder);
+                    _statusLabel.Text = $"Упаковываю папку «{folderName}»…";
+                    AppendLog($"Упаковываю папку «{folderName}» в ZIP…");
+
+                    try
+                    {
+                        var archived = await Task.Run(() => _folderArchiver.CreateArchive(sourceFolder));
+                        if (IsDisposed)
+                        {
+                            TryDeleteFile(archived.ArchivePath);
+                            return;
+                        }
+
+                        _temporaryFiles.Add(archived.ArchivePath);
+                        _archiveSources[archived.ArchivePath] = archived.SourceFolder;
+                        _files.Add(archived.ArchivePath);
+                        AddListItem(archived.ArchivePath, archived.SourceFolder);
+                        addedFolders++;
+                        AppendLog(
+                            $"Папка «{folderName}» упакована: «{Path.GetFileName(archived.ArchivePath)}» "
+                            + $"({FormatFileSize(archived.SizeBytes)}).");
+                    }
+                    catch (FolderArchiveException ex)
+                    {
+                        unavailable++;
+                        AppendLog("Не удалось добавить папку: " + ex.Message);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+                    {
+                        unavailable++;
+                        AppendLog($"Не удалось добавить папку «{folderName}»: {ex.Message}");
+                    }
+
                     continue;
                 }
 
                 if (!File.Exists(fullPath))
                 {
                     unavailable++;
+                    AppendLog($"Файл или папка не найдены: {fullPath}");
                     continue;
                 }
 
@@ -313,45 +454,68 @@ public sealed partial class MainForm : Form
 
                 _files.Add(fullPath);
                 AddListItem(fullPath);
-                added++;
+                addedFiles++;
             }
         }
         finally
         {
-            _filesList.EndUpdate();
+            _archiving = false;
+            if (!IsDisposed)
+            {
+                if (addedFiles + addedFolders > 0)
+                {
+                    _statusLabel.Text = "Файлы готовы к отправке.";
+                }
+                else if (unavailable > 0)
+                {
+                    _statusLabel.Text = "Не удалось добавить выбранные элементы — подробности в журнале.";
+                }
+
+                UpdateControls();
+            }
         }
 
-        if (added > 0)
+        if (addedFiles + addedFolders > 0)
         {
-            AppendLog($"Добавлено файлов: {added}.");
+            AppendLog(addedFolders > 0
+                ? $"Добавлено файлов: {addedFiles}, папок в ZIP: {addedFolders}."
+                : $"Добавлено файлов: {addedFiles}.");
         }
 
         if (duplicates > 0)
         {
-            AppendLog($"Пропущено уже добавленных файлов: {duplicates}.");
+            AppendLog($"Пропущено уже добавленных элементов: {duplicates}.");
         }
 
         if (unavailable > 0)
         {
-            AppendLog($"Недоступных файлов: {unavailable}.");
+            AppendLog($"Недоступных или не упакованных элементов: {unavailable}.");
         }
-
-        UpdateControls();
     }
 
-    private void AddListItem(string fullPath)
+    private static bool IsDriveRoot(string path)
+    {
+        var root = Path.GetPathRoot(path);
+        return !string.IsNullOrEmpty(root)
+            && string.Equals(
+                Path.TrimEndingDirectorySeparator(root),
+                Path.TrimEndingDirectorySeparator(path),
+                StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void AddListItem(string fullPath, string? displayFolder = null)
     {
         string sizeText;
         string folder;
         try
         {
             sizeText = FormatFileSize(new FileInfo(fullPath).Length);
-            folder = Path.GetDirectoryName(fullPath) ?? string.Empty;
+            folder = displayFolder ?? Path.GetDirectoryName(fullPath) ?? string.Empty;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
         {
             sizeText = "—";
-            folder = Path.GetDirectoryName(fullPath) ?? string.Empty;
+            folder = displayFolder ?? Path.GetDirectoryName(fullPath) ?? string.Empty;
         }
 
         var item = new ListViewItem(Path.GetFileName(fullPath))
@@ -366,7 +530,7 @@ public sealed partial class MainForm : Form
 
     private void RemoveButton_Click(object? sender, EventArgs e)
     {
-        if (_sending || _loadingTargets)
+        if (_sending || _loadingTargets || _archiving)
         {
             return;
         }
@@ -385,11 +549,7 @@ public sealed partial class MainForm : Form
         {
             foreach (var index in selectedIndices)
             {
-                if (index >= 0 && index < _files.Count)
-                {
-                    _files.RemoveAt(index);
-                    _filesList.Items.RemoveAt(index);
-                }
+                RemoveFileAt(index);
             }
         }
         finally
@@ -401,23 +561,72 @@ public sealed partial class MainForm : Form
         UpdateControls();
     }
 
+    private void RemoveFileAt(int index)
+    {
+        if (index < 0 || index >= _files.Count)
+        {
+            return;
+        }
+
+        var path = _files[index];
+        _files.RemoveAt(index);
+        _filesList.Items.RemoveAt(index);
+        if (_temporaryFiles.Remove(path))
+        {
+            _archiveSources.Remove(path);
+            if (!TryDeleteFile(path))
+            {
+                AppendLog($"Не удалось удалить временный архив: {path}");
+            }
+        }
+    }
+
     private void ClearButton_Click(object? sender, EventArgs e)
     {
-        if (_sending || _loadingTargets || _files.Count == 0)
+        if (_sending || _loadingTargets || _archiving || _files.Count == 0)
         {
             return;
         }
 
         var count = _files.Count;
+        CleanupTemporaryFiles();
         _files.Clear();
         _filesList.Items.Clear();
         AppendLog($"Список файлов очищен. Удалено из списка: {count}.");
         UpdateControls();
     }
 
+    private void CleanupTemporaryFiles()
+    {
+        foreach (var path in _temporaryFiles.ToList())
+        {
+            TryDeleteFile(path);
+        }
+
+        _temporaryFiles.Clear();
+        _archiveSources.Clear();
+    }
+
+    private static bool TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            return false;
+        }
+    }
+
     private async void SendButton_Click(object? sender, EventArgs e)
     {
-        if (_sending || _loadingTargets)
+        if (_sending || _loadingTargets || _archiving)
         {
             return;
         }
@@ -594,11 +803,12 @@ public sealed partial class MainForm : Form
             return;
         }
 
-        var busy = _sending || _loadingTargets;
+        var busy = _sending || _loadingTargets || _archiving;
         _targetCombo.Enabled = !busy && _targetCombo.Items.Count > 0;
         _refreshButton.Enabled = !busy;
         _settingsButton.Enabled = !busy;
         _addButton.Enabled = !busy;
+        _addFolderButton.Enabled = !busy;
         _removeButton.Enabled = !busy && _filesList.SelectedIndices.Count > 0;
         _clearButton.Enabled = !busy && _files.Count > 0;
         _sendButton.Enabled = !busy

@@ -20,8 +20,10 @@ public sealed partial class MainForm
 
     private readonly ListView _filesList = new();
     private readonly Button _addButton = new();
+    private readonly Button _addFolderButton = new();
     private readonly Button _removeButton = new();
     private readonly Button _clearButton = new();
+    private readonly Label _filesHintLabel = new();
 
     private readonly Button _sendButton = new();
     private readonly Button _stopButton = new();
@@ -42,6 +44,7 @@ public sealed partial class MainForm
         StartPosition = FormStartPosition.CenterScreen;
         Text = "TailSend — отправка файлов через Taildrop";
         Font = new Font("Segoe UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
+        AllowDrop = true;
 
         var root = new TableLayoutPanel
         {
@@ -186,11 +189,20 @@ public sealed partial class MainForm
         StyleSecondaryButton(_addButton);
         buttons.Controls.Add(_addButton);
 
+        _addFolderButton.Text = "Добавить папку…";
+        _addFolderButton.Width = 142;
+        _addFolderButton.Height = 34;
+        _addFolderButton.Margin = new Padding(0, 0, 8, 0);
+        _addFolderButton.TabIndex = 4;
+        _addFolderButton.AccessibleName = "Добавить папку для отправки в ZIP";
+        StyleSecondaryButton(_addFolderButton);
+        buttons.Controls.Add(_addFolderButton);
+
         _removeButton.Text = "Удалить выбранные";
         _removeButton.Width = 162;
         _removeButton.Height = 34;
         _removeButton.Margin = new Padding(0, 0, 8, 0);
-        _removeButton.TabIndex = 4;
+        _removeButton.TabIndex = 5;
         _removeButton.Enabled = false;
         StyleSecondaryButton(_removeButton);
         buttons.Controls.Add(_removeButton);
@@ -199,7 +211,7 @@ public sealed partial class MainForm
         _clearButton.Width = 104;
         _clearButton.Height = 34;
         _clearButton.Margin = new Padding(0);
-        _clearButton.TabIndex = 5;
+        _clearButton.TabIndex = 6;
         _clearButton.Enabled = false;
         StyleSecondaryButton(_clearButton);
         buttons.Controls.Add(_clearButton);
@@ -215,22 +227,21 @@ public sealed partial class MainForm
         _filesList.BorderStyle = BorderStyle.FixedSingle;
         _filesList.BackColor = Color.White;
         _filesList.Margin = new Padding(0, 3, 0, 3);
-        _filesList.TabIndex = 6;
+        _filesList.TabIndex = 7;
+        _filesList.AllowDrop = true;
         _filesList.AccessibleName = "Выбранные файлы";
         _filesList.Columns.Add("Имя файла", 240, HorizontalAlignment.Left);
         _filesList.Columns.Add("Размер", 100, HorizontalAlignment.Right);
         _filesList.Columns.Add("Папка", 300, HorizontalAlignment.Left);
         layout.Controls.Add(_filesList, 0, 2);
 
-        var hint = new Label
-        {
-            AutoSize = true,
-            ForeColor = MutedColor,
-            Font = new Font("Segoe UI", 8.25F),
-            Margin = new Padding(1, 2, 0, 0),
-            Text = "Файлы отправляются по одному. Папки не поддерживаются."
-        };
-        layout.Controls.Add(hint, 0, 3);
+        _filesHintLabel.AutoSize = true;
+        _filesHintLabel.ForeColor = MutedColor;
+        _filesHintLabel.Font = new Font("Segoe UI", 8.25F);
+        _filesHintLabel.Margin = new Padding(1, 2, 0, 0);
+        _filesHintLabel.AllowDrop = true;
+        _filesHintLabel.Text = "Файлы и папки можно перетащить в список. Папки отправляются как ZIP-архивы.";
+        layout.Controls.Add(_filesHintLabel, 0, 3);
 
         card.Controls.Add(layout);
         return card;
@@ -264,7 +275,7 @@ public sealed partial class MainForm
         _sendButton.Width = 158;
         _sendButton.Height = 36;
         _sendButton.Margin = new Padding(0, 2, 10, 0);
-        _sendButton.TabIndex = 7;
+        _sendButton.TabIndex = 8;
         _sendButton.AccessibleName = "Отправить выбранные файлы";
         StylePrimaryButton(_sendButton);
         actions.Controls.Add(_sendButton, 0, 0);
@@ -273,7 +284,7 @@ public sealed partial class MainForm
         _stopButton.Width = 222;
         _stopButton.Height = 36;
         _stopButton.Margin = new Padding(0, 2, 14, 0);
-        _stopButton.TabIndex = 8;
+        _stopButton.TabIndex = 9;
         _stopButton.Enabled = false;
         StyleSecondaryButton(_stopButton);
         actions.Controls.Add(_stopButton, 1, 0);

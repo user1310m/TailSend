@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 using TailSend.Core;
@@ -15,7 +16,10 @@ var tests = new (string Name, Func<Task> Run)[]
     ("Отсутствующий tailscale.exe", Tests.MissingExecutable),
     ("Пакетная отправка: успех, ошибка, успех", Tests.BatchContinuesAfterFailure),
     ("Пакетная отправка: отсутствующий файл", Tests.BatchReportsMissingFile),
-    ("Остановка после текущего файла", Tests.StopAfterCurrentFile)
+    ("Остановка после текущего файла", Tests.StopAfterCurrentFile),
+    ("Папка упаковывается в ZIP", Tests.FolderArchiveContainsSourceTree),
+    ("Имена временных архивов уникальны", Tests.FolderArchiveNamesAreUnique),
+    ("Ошибки упаковки папок", Tests.FolderArchiveErrors)
 };
 
 var failed = 0;
@@ -291,6 +295,67 @@ internal static class Tests
         Check.Equal(alpha, invocations[0][4]);
     }
 
+    public static Task FolderArchiveContainsSourceTree()
+    {
+        using var temp = new TempDirectory();
+        var sourceFolder = Path.Combine(temp.DirectoryPath, "Отчёт проекта");
+        Directory.CreateDirectory(Path.Combine(sourceFolder, "вложенная"));
+        Directory.CreateDirectory(Path.Combine(sourceFolder, "пустая"));
+        File.WriteAllText(Path.Combine(sourceFolder, "вложенная", "файл.txt"), "содержимое", Encoding.UTF8);
+
+        var archiver = new FolderArchiver(Path.Combine(temp.DirectoryPath, "outbox"));
+        var archived = archiver.CreateArchive(sourceFolder);
+
+        Check.True(File.Exists(archived.ArchivePath), "ZIP-архив создан");
+        Check.Equal("Отчёт проекта.zip", Path.GetFileName(archived.ArchivePath));
+        Check.Equal(sourceFolder, archived.SourceFolder);
+        Check.True(archived.SizeBytes > 0, "размер архива больше нуля");
+
+        using var archive = ZipFile.OpenRead(archived.ArchivePath);
+        var entryNames = archive.Entries.Select(entry => entry.FullName.Replace('\\', '/')).ToList();
+        Check.True(entryNames.All(name => name.StartsWith("Отчёт проекта/", StringComparison.Ordinal)),
+            "все записи архива находятся внутри исходной папки");
+        Check.True(entryNames.Contains("Отчёт проекта/вложенная/файл.txt"), "вложенный файл сохранён");
+        Check.True(entryNames.Contains("Отчёт проекта/пустая/"), "пустая папка сохранена");
+        return Task.CompletedTask;
+    }
+
+    public static Task FolderArchiveNamesAreUnique()
+    {
+        using var temp = new TempDirectory();
+        var sourceFolder = Path.Combine(temp.DirectoryPath, "Документы");
+        Directory.CreateDirectory(sourceFolder);
+        File.WriteAllText(Path.Combine(sourceFolder, "файл.txt"), "данные");
+        var archiver = new FolderArchiver(Path.Combine(temp.DirectoryPath, "outbox"));
+
+        var first = archiver.CreateArchive(sourceFolder);
+        var second = archiver.CreateArchive(sourceFolder);
+        var third = archiver.CreateArchive(sourceFolder);
+
+        Check.Equal("Документы.zip", Path.GetFileName(first.ArchivePath));
+        Check.Equal("Документы (2).zip", Path.GetFileName(second.ArchivePath));
+        Check.Equal("Документы (3).zip", Path.GetFileName(third.ArchivePath));
+        Check.True(File.Exists(first.ArchivePath) && File.Exists(second.ArchivePath) && File.Exists(third.ArchivePath),
+            "все архивы сохранены");
+        return Task.CompletedTask;
+    }
+
+    public static Task FolderArchiveErrors()
+    {
+        using var temp = new TempDirectory();
+        var archiver = new FolderArchiver(Path.Combine(temp.DirectoryPath, "outbox"));
+
+        var missingFolder = Path.Combine(temp.DirectoryPath, "нет такой папки");
+        var missingError = Check.Throws<FolderArchiveException>(() => archiver.CreateArchive(missingFolder));
+        Check.Contains("Папка не найдена", missingError.Message);
+
+        var filePath = Path.Combine(temp.DirectoryPath, "это файл.txt");
+        File.WriteAllText(filePath, "не папка");
+        var fileError = Check.Throws<FolderArchiveException>(() => archiver.CreateArchive(filePath));
+        Check.Contains("Папка не найдена", fileError.Message);
+        return Task.CompletedTask;
+    }
+
     private static async Task<List<string[]>> ReadInvocationsAsync(string logPath)
     {
         if (!File.Exists(logPath))
@@ -497,6 +562,21 @@ internal static class Check
         try
         {
             await action();
+        }
+        catch (TException ex)
+        {
+            return ex;
+        }
+
+        throw new Exception($"Ожидалось исключение {typeof(TException).Name}, но оно не было вызвано.");
+    }
+
+    public static TException Throws<TException>(Action action)
+        where TException : Exception
+    {
+        try
+        {
+            action();
         }
         catch (TException ex)
         {
