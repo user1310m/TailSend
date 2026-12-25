@@ -15,10 +15,11 @@ public sealed partial class MainForm : Form
 
     private string? _cliPath;
     private TailscaleClient? _client;
-    private BatchSender? _batchSender;
+    private TransferQueue? _transferQueue;
     private bool _loadingTargets;
     private bool _sending;
     private bool _archiving;
+    private bool _targetsLoadedOnce;
     private CancellationTokenSource? _sendStopCts;
 
     public MainForm()
@@ -31,7 +32,7 @@ public sealed partial class MainForm : Form
 
         _refreshButton.Click += RefreshButton_Click;
         _settingsButton.Click += SettingsButton_Click;
-        _targetCombo.SelectedIndexChanged += (_, _) => UpdateControls();
+        _targetList.ItemCheck += TargetList_ItemCheck;
         _addButton.Click += AddButton_Click;
         _addFolderButton.Click += AddFolderButton_Click;
         _removeButton.Click += RemoveButton_Click;
@@ -95,7 +96,7 @@ public sealed partial class MainForm : Form
         {
             _cliPath = null;
             _client = null;
-            _batchSender = null;
+            _transferQueue = null;
         }
         else
         {
@@ -107,7 +108,7 @@ public sealed partial class MainForm : Form
     {
         _cliPath = path;
         _client = new TailscaleClient(path);
-        _batchSender = new BatchSender(_client);
+        _transferQueue = new TransferQueue(_client);
     }
 
     private async Task RefreshTargetsAsync()
@@ -119,7 +120,8 @@ public sealed partial class MainForm : Form
 
         if (_client is null)
         {
-            _targetCombo.Items.Clear();
+            _targetList.Items.Clear();
+            _targetsLoadedOnce = false;
             _targetStatusLabel.Text =
                 "tailscale.exe не найден. Укажите путь к нему кнопкой «Расположение CLI…».";
             AppendLog(
@@ -141,35 +143,37 @@ public sealed partial class MainForm : Form
                 return;
             }
 
-            var previouslySelected = _targetCombo.SelectedItem as TaildropTarget;
-            _targetCombo.BeginUpdate();
+            var wasLoaded = _targetsLoadedOnce;
+            var previouslyChecked = GetCheckedTargetAddresses();
+            _targetList.BeginUpdate();
             try
             {
-                _targetCombo.Items.Clear();
+                _targetList.Items.Clear();
                 foreach (var target in targets)
                 {
-                    _targetCombo.Items.Add(target);
+                    _targetList.Items.Add(target);
                 }
 
-                if (previouslySelected is not null)
+                if (wasLoaded)
                 {
-                    var sameTarget = targets.FirstOrDefault(target =>
-                        string.Equals(target.Address, previouslySelected.Address, StringComparison.OrdinalIgnoreCase));
-                    if (sameTarget is not null)
+                    for (var index = 0; index < targets.Count; index++)
                     {
-                        _targetCombo.SelectedItem = sameTarget;
+                        if (previouslyChecked.Contains(targets[index].Address))
+                        {
+                            _targetList.SetItemChecked(index, true);
+                        }
                     }
                 }
-
-                if (_targetCombo.SelectedIndex < 0 && _targetCombo.Items.Count > 0)
+                else if (_targetList.Items.Count > 0)
                 {
-                    _targetCombo.SelectedIndex = 0;
+                    _targetList.SetItemChecked(0, true);
                 }
             }
             finally
             {
-                _targetCombo.EndUpdate();
+                _targetList.EndUpdate();
             }
+            _targetsLoadedOnce = true;
 
             var unavailable = targets.Count(target => target.Availability != TaildropAvailability.Online);
             if (targets.Count == 0)
@@ -181,8 +185,9 @@ public sealed partial class MainForm : Form
             else
             {
                 _targetStatusLabel.Text = unavailable == 0
-                    ? $"Доступно устройств: {targets.Count}."
-                    : $"Доступно устройств: {targets.Count}. Офлайн или статус неизвестен: {unavailable}.";
+                    ? $"Доступно устройств: {targets.Count}. Отметьте одно или несколько."
+                    : $"Доступно устройств: {targets.Count}. Отметьте одно или несколько. "
+                        + $"Офлайн или статус неизвестен: {unavailable}.";
                 AppendLog($"Получен список устройств: {targets.Count}.");
             }
         }
@@ -193,7 +198,8 @@ public sealed partial class MainForm : Form
                 return;
             }
 
-            _targetCombo.Items.Clear();
+            _targetList.Items.Clear();
+            _targetsLoadedOnce = false;
             _targetStatusLabel.Text = "Не удалось получить список устройств — подробности в журнале.";
             AppendLog("Ошибка получения списка устройств: " + ex.Message);
         }
@@ -204,7 +210,8 @@ public sealed partial class MainForm : Form
                 return;
             }
 
-            _targetCombo.Items.Clear();
+            _targetList.Items.Clear();
+            _targetsLoadedOnce = false;
             _targetStatusLabel.Text = "Непредвиденная ошибка при получении списка устройств.";
             AppendLog("Непредвиденная ошибка при получении списка устройств: " + ex.Message);
         }
@@ -631,9 +638,10 @@ public sealed partial class MainForm : Form
             return;
         }
 
-        if (_targetCombo.SelectedItem is not TaildropTarget target)
+        var targets = GetCheckedTargets();
+        if (targets.Count == 0)
         {
-            MessageBox.Show(this, "Сначала выберите устройство из списка.", "TailSend",
+            MessageBox.Show(this, "Сначала отметьте хотя бы одно устройство в списке.", "TailSend",
                 MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
@@ -645,20 +653,27 @@ public sealed partial class MainForm : Form
             return;
         }
 
-        if (_batchSender is null)
+        if (_transferQueue is null)
         {
             MessageBox.Show(this, "tailscale.exe не найден. Укажите путь к нему в настройках программы.",
                 "TailSend", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
 
-        if (target.Availability == TaildropAvailability.Offline)
+        var offlineTargets = targets
+            .Where(target => target.Availability == TaildropAvailability.Offline)
+            .ToList();
+        if (offlineTargets.Count > 0)
         {
+            var offlineWarning = offlineTargets.Count == 1
+                ? $"Устройство «{offlineTargets[0].Name}» помечено как офлайн."
+                : "Некоторые устройства помечены как офлайн:\n"
+                    + string.Join("\n", offlineTargets.Select(target => $"• «{target.Name}»"));
             var answer = MessageBox.Show(
                 this,
-                $"Устройство «{target.Name}» помечено как офлайн.\n\n"
-                + "Taildrop всё равно попробует отправить файлы, но передача может не состояться. Продолжить?",
-                "Устройство офлайн",
+                offlineWarning
+                + "\n\nTaildrop всё равно попробует отправить файлы, но передача может не состояться. Продолжить?",
+                "Есть офлайн-устройства",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Warning,
                 MessageBoxDefaultButton.Button2);
@@ -669,21 +684,29 @@ public sealed partial class MainForm : Form
         }
 
         var files = _files.ToArray();
+        var items = TransferPlanner.CreateItems(files, targets);
+        if (items.Count == 0)
+        {
+            return;
+        }
+
         using var stopCts = new CancellationTokenSource();
         _sendStopCts = stopCts;
         _sending = true;
-        _progressBar.Maximum = files.Length;
+        _progressBar.Maximum = items.Count;
         _progressBar.Value = 0;
         AppendLog(
-            $"Начинаю отправку файлов: {files.Length}. Устройство: «{target.Name}» ({target.Address}).");
+            $"Начинаю отправку: файлов — {files.Length}, устройств — {targets.Count}, "
+            + $"всего отправок — {items.Count}. Устройства: "
+            + string.Join(", ", targets.Select(target => $"«{target.Name}»")) + ".");
         UpdateControls();
 
-        BatchSendResult? result = null;
+        TransferResult? result = null;
         Exception? failure = null;
         try
         {
-            var progress = new InlineProgress<BatchProgress>(HandleBatchProgress);
-            result = await _batchSender.SendAsync(files, target, progress, stopCts.Token);
+            var progress = new InlineProgress<TransferProgress>(HandleTransferProgress);
+            result = await _transferQueue.SendAsync(items, progress, stopCts.Token);
         }
         catch (Exception ex)
         {
@@ -718,29 +741,29 @@ public sealed partial class MainForm : Form
 
         var succeeded = result.Outcomes.Count(outcome => outcome.Succeeded);
         var failed = result.Outcomes.Count(outcome => !outcome.Succeeded);
-        var notSent = files.Length - result.Outcomes.Count;
+        var notSent = items.Count - result.Outcomes.Count;
 
         if (result.WasStopped)
         {
             _statusLabel.Text =
-                $"Остановлено: передано в Taildrop — {succeeded}, ошибок — {failed}, не отправлено — {notSent}.";
+                $"Остановлено: успешных отправок — {succeeded}, ошибок — {failed}, не отправлено — {notSent}.";
             AppendLog(
-                $"Отправка остановлена после текущего файла. Успешно: {succeeded}, ошибок: {failed}, "
+                $"Отправка остановлена после текущей. Успешно: {succeeded}, ошибок: {failed}, "
                 + $"не отправлено: {notSent}.");
         }
         else if (failed == 0)
         {
-            _statusLabel.Text = $"Готово: файлов передано в Taildrop — {succeeded}.";
+            _statusLabel.Text = $"Готово: успешных отправок — {succeeded}.";
             AppendLog($"Готово. Успешно: {succeeded}, ошибок: 0.");
         }
         else
         {
-            _statusLabel.Text = $"Завершено: передано в Taildrop — {succeeded}, ошибок — {failed}.";
+            _statusLabel.Text = $"Завершено: успешных отправок — {succeeded}, ошибок — {failed}.";
             AppendLog($"Готово. Успешно: {succeeded}, ошибок: {failed}.");
         }
     }
 
-    private void HandleBatchProgress(BatchProgress progress)
+    private void HandleTransferProgress(TransferProgress progress)
     {
         if (IsDisposed)
         {
@@ -753,27 +776,33 @@ public sealed partial class MainForm : Form
             fileName = progress.FilePath;
         }
 
+        var targetName = progress.Target?.Name ?? string.Empty;
+
         switch (progress.Kind)
         {
-            case BatchEventKind.Started:
-                _statusLabel.Text = $"Отправка {progress.Index + 1} из {progress.Total}: {fileName}";
-                AppendLog($"[{progress.Index + 1}/{progress.Total}] Отправляю «{fileName}»…");
+            case TransferEventKind.Started:
+                _statusLabel.Text =
+                    $"Отправка {progress.Index + 1} из {progress.Total}: {fileName} → {targetName}";
+                AppendLog(
+                    $"[{progress.Index + 1}/{progress.Total}] Отправляю «{fileName}» → «{targetName}»…");
                 break;
 
-            case BatchEventKind.Succeeded:
+            case TransferEventKind.Succeeded:
                 SetProgressValue(progress.Index + 1);
-                _statusLabel.Text = $"Передано в Taildrop: {progress.Index + 1} из {progress.Total}.";
-                AppendLog($"[{progress.Index + 1}/{progress.Total}] «{fileName}» — отправлено.");
+                _statusLabel.Text = $"Отправок завершено: {progress.Index + 1} из {progress.Total}.";
+                AppendLog(
+                    $"[{progress.Index + 1}/{progress.Total}] «{fileName}» → «{targetName}» — отправлено.");
                 break;
 
-            case BatchEventKind.Failed:
+            case TransferEventKind.Failed:
                 SetProgressValue(progress.Index + 1);
-                _statusLabel.Text = $"Ошибка при отправке «{fileName}». Продолжаю…";
-                AppendLog($"[{progress.Index + 1}/{progress.Total}] «{fileName}» — ошибка: {progress.Message}");
+                _statusLabel.Text = $"Ошибка: «{fileName}» → «{targetName}». Продолжаю…";
+                AppendLog(
+                    $"[{progress.Index + 1}/{progress.Total}] «{fileName}» → «{targetName}» — ошибка: {progress.Message}");
                 break;
 
-            case BatchEventKind.Stopped:
-                AppendLog("Отправка остановлена после текущего файла.");
+            case TransferEventKind.Stopped:
+                AppendLog("Отправка остановлена после текущей.");
                 break;
         }
     }
@@ -791,9 +820,47 @@ public sealed partial class MainForm : Form
         }
 
         _sendStopCts.Cancel();
-        _statusLabel.Text = "Останавливаю после завершения текущего файла…";
-        AppendLog("Запрошена остановка после текущего файла.");
+        _statusLabel.Text = "Останавливаю после завершения текущей отправки…";
+        AppendLog("Запрошена остановка после текущей отправки.");
         UpdateControls();
+    }
+
+    private List<TaildropTarget> GetCheckedTargets()
+    {
+        var targets = new List<TaildropTarget>();
+        foreach (var item in _targetList.CheckedItems)
+        {
+            if (item is TaildropTarget target)
+            {
+                targets.Add(target);
+            }
+        }
+
+        return targets;
+    }
+
+    private HashSet<string> GetCheckedTargetAddresses()
+    {
+        return GetCheckedTargets()
+            .Select(target => target.Address)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+    }
+
+    private void TargetList_ItemCheck(object? sender, ItemCheckEventArgs e)
+    {
+        if (IsDisposed || !IsHandleCreated)
+        {
+            return;
+        }
+
+        try
+        {
+            BeginInvoke((MethodInvoker)UpdateControls);
+        }
+        catch (InvalidOperationException)
+        {
+            // Форма уже закрывается — обновлять состояние элементов управления не нужно.
+        }
     }
 
     private void UpdateControls()
@@ -804,7 +871,7 @@ public sealed partial class MainForm : Form
         }
 
         var busy = _sending || _loadingTargets || _archiving;
-        _targetCombo.Enabled = !busy && _targetCombo.Items.Count > 0;
+        _targetList.Enabled = !busy && _targetList.Items.Count > 0;
         _refreshButton.Enabled = !busy;
         _settingsButton.Enabled = !busy;
         _addButton.Enabled = !busy;
@@ -812,9 +879,9 @@ public sealed partial class MainForm : Form
         _removeButton.Enabled = !busy && _filesList.SelectedIndices.Count > 0;
         _clearButton.Enabled = !busy && _files.Count > 0;
         _sendButton.Enabled = !busy
-            && _targetCombo.SelectedItem is TaildropTarget
+            && _targetList.CheckedItems.Count > 0
             && _files.Count > 0
-            && _batchSender is not null;
+            && _transferQueue is not null;
         _stopButton.Enabled = _sending && _sendStopCts is { IsCancellationRequested: false };
         _filesList.Enabled = !busy;
         _progressBar.Enabled = !busy;

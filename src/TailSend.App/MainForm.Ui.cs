@@ -13,7 +13,7 @@ public sealed partial class MainForm
     private static readonly Color SecondaryBackColor = Color.FromArgb(231, 238, 249);
     private static readonly Color SecondaryHoverColor = Color.FromArgb(217, 228, 245);
 
-    private readonly ComboBox _targetCombo = new();
+    private readonly CheckedListBox _targetList = new();
     private readonly Button _refreshButton = new();
     private readonly Button _settingsButton = new();
     private readonly Label _targetStatusLabel = new();
@@ -39,8 +39,8 @@ public sealed partial class MainForm
         AutoScaleDimensions = new SizeF(96F, 96F);
         AutoScaleMode = AutoScaleMode.Dpi;
         BackColor = BackgroundColor;
-        ClientSize = new Size(840, 780);
-        MinimumSize = new Size(760, 680);
+        ClientSize = new Size(840, 820);
+        MinimumSize = new Size(760, 720);
         StartPosition = FormStartPosition.CenterScreen;
         Text = "TailSend — отправка файлов через Taildrop";
         Font = new Font("Segoe UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
@@ -56,7 +56,7 @@ public sealed partial class MainForm
         };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 68F));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 124F));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 184F));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 138F));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 150F));
@@ -113,20 +113,22 @@ public sealed partial class MainForm
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 24F));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40F));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 104F));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
 
-        var title = CreateSectionTitle("1. Устройство для отправки");
+        var title = CreateSectionTitle("1. Устройства для отправки");
         layout.Controls.Add(title, 0, 0);
         layout.SetColumnSpan(title, 3);
 
-        _targetCombo.Dock = DockStyle.Fill;
-        _targetCombo.DropDownStyle = ComboBoxStyle.DropDownList;
-        _targetCombo.Font = new Font("Segoe UI", 10F);
-        _targetCombo.Margin = new Padding(0, 2, 8, 2);
-        _targetCombo.TabIndex = 0;
-        _targetCombo.AccessibleName = "Устройство для отправки";
-        layout.Controls.Add(_targetCombo, 0, 1);
+        _targetList.Dock = DockStyle.Fill;
+        _targetList.CheckOnClick = true;
+        _targetList.IntegralHeight = false;
+        _targetList.BorderStyle = BorderStyle.FixedSingle;
+        _targetList.Font = new Font("Segoe UI", 10F);
+        _targetList.Margin = new Padding(0, 2, 8, 2);
+        _targetList.TabIndex = 0;
+        _targetList.AccessibleName = "Устройства для отправки";
+        layout.Controls.Add(_targetList, 0, 1);
 
         _refreshButton.Text = "Обновить";
         _refreshButton.Width = 100;

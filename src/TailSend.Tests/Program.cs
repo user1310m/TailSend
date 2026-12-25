@@ -14,9 +14,10 @@ var tests = new (string Name, Func<Task> Run)[]
     ("Получение целей через заглушку tailscale.exe", Tests.FakeListsTargets),
     ("Ошибка подключения к tailscaled", Tests.FriendlyConnectionError),
     ("Отсутствующий tailscale.exe", Tests.MissingExecutable),
-    ("Пакетная отправка: успех, ошибка, успех", Tests.BatchContinuesAfterFailure),
-    ("Пакетная отправка: отсутствующий файл", Tests.BatchReportsMissingFile),
-    ("Остановка после текущего файла", Tests.StopAfterCurrentFile),
+    ("Очередь: успех, ошибка, успех", Tests.TransferQueueContinuesAfterFailure),
+    ("Очередь: отсутствующий файл", Tests.TransferQueueReportsMissingFile),
+    ("Очередь: два устройства и два файла", Tests.TransferQueueSendsEveryPair),
+    ("Очередь: остановка после текущей", Tests.StopAfterCurrentTransfer),
     ("Папка упаковывается в ZIP", Tests.FolderArchiveContainsSourceTree),
     ("Имена временных архивов уникальны", Tests.FolderArchiveNamesAreUnique),
     ("Ошибки упаковки папок", Tests.FolderArchiveErrors)
@@ -162,7 +163,7 @@ internal static class Tests
         Check.Contains("не найден", sendResult.Error);
     }
 
-    public static async Task BatchContinuesAfterFailure()
+    public static async Task TransferQueueContinuesAfterFailure()
     {
         using var temp = new TempDirectory();
         var fixture = await FakeFixture.CreateAsync(temp);
@@ -170,7 +171,7 @@ internal static class Tests
         var beta = await fixture.CreateFileAsync("beta.txt", "B");
         var gamma = await fixture.CreateFileAsync("gamma.txt", "C");
         var logPath = Path.Combine(temp.DirectoryPath, "invocations.log");
-        var events = new List<BatchProgress>();
+        var events = new List<TransferProgress>();
 
         await TestEnvironment.WithVariablesAsync(
             new Dictionary<string, string?>
@@ -182,10 +183,10 @@ internal static class Tests
             },
             async () =>
             {
+                var items = TransferPlanner.CreateItems([alpha, beta, gamma], [fixture.Target]);
                 var result = await fixture.Sender.SendAsync(
-                    [alpha, beta, gamma],
-                    fixture.Target,
-                    new InlineProgress<BatchProgress>(events.Add));
+                    items,
+                    new InlineProgress<TransferProgress>(events.Add));
 
                 Check.True(!result.WasStopped, "остановка не запрашивалась");
                 Check.Equal(3, result.Outcomes.Count);
@@ -198,9 +199,9 @@ internal static class Tests
                 Check.Equal(
                     string.Join(",", new[]
                     {
-                        BatchEventKind.Started, BatchEventKind.Succeeded,
-                        BatchEventKind.Started, BatchEventKind.Failed,
-                        BatchEventKind.Started, BatchEventKind.Succeeded
+                        TransferEventKind.Started, TransferEventKind.Succeeded,
+                        TransferEventKind.Started, TransferEventKind.Failed,
+                        TransferEventKind.Started, TransferEventKind.Succeeded
                     }),
                     string.Join(",", kinds),
                     "события по каждому файлу");
@@ -219,7 +220,7 @@ internal static class Tests
         Check.Equal(gamma, invocations[2][4]);
     }
 
-    public static async Task BatchReportsMissingFile()
+    public static async Task TransferQueueReportsMissingFile()
     {
         using var temp = new TempDirectory();
         var fixture = await FakeFixture.CreateAsync(temp);
@@ -236,7 +237,8 @@ internal static class Tests
             },
             async () =>
             {
-                var result = await fixture.Sender.SendAsync([missing, existing], fixture.Target);
+                var items = TransferPlanner.CreateItems([missing, existing], [fixture.Target]);
+                var result = await fixture.Sender.SendAsync(items);
                 Check.Equal(2, result.Outcomes.Count);
                 Check.True(!result.Outcomes[0].Succeeded, "отсутствующий файл не отправлен");
                 Check.Contains("Файл не найден", result.Outcomes[0].Error);
@@ -248,14 +250,14 @@ internal static class Tests
         Check.Equal(existing, invocations[0][4]);
     }
 
-    public static async Task StopAfterCurrentFile()
+    public static async Task StopAfterCurrentTransfer()
     {
         using var temp = new TempDirectory();
         var fixture = await FakeFixture.CreateAsync(temp);
         var alpha = await fixture.CreateFileAsync("alpha.txt", "A");
         var beta = await fixture.CreateFileAsync("beta.txt", "B");
         var logPath = Path.Combine(temp.DirectoryPath, "invocations.log");
-        var events = new List<BatchProgress>();
+        var events = new List<TransferProgress>();
 
         await TestEnvironment.WithVariablesAsync(
             new Dictionary<string, string?>
@@ -267,16 +269,17 @@ internal static class Tests
             async () =>
             {
                 using var stopCts = new CancellationTokenSource();
-                var progress = new InlineProgress<BatchProgress>(item =>
+                var progress = new InlineProgress<TransferProgress>(item =>
                 {
                     events.Add(item);
-                    if (item.Kind == BatchEventKind.Started)
+                    if (item.Kind == TransferEventKind.Started)
                     {
                         stopCts.Cancel();
                     }
                 });
 
-                var result = await fixture.Sender.SendAsync([alpha, beta], fixture.Target, progress, stopCts.Token);
+                var items = TransferPlanner.CreateItems([alpha, beta], [fixture.Target]);
+                var result = await fixture.Sender.SendAsync(items, progress, stopCts.Token);
 
                 Check.True(result.WasStopped, "отправка должна быть остановлена");
                 Check.Equal(1, result.Outcomes.Count, "текущий файл завершён, следующий не начат");
@@ -284,7 +287,7 @@ internal static class Tests
                 Check.Equal(
                     string.Join(",", new[]
                     {
-                        BatchEventKind.Started, BatchEventKind.Succeeded, BatchEventKind.Stopped
+                        TransferEventKind.Started, TransferEventKind.Succeeded, TransferEventKind.Stopped
                     }),
                     string.Join(",", events.Select(item => item.Kind)),
                     "события остановки");
@@ -293,6 +296,71 @@ internal static class Tests
         var invocations = await ReadInvocationsAsync(logPath);
         Check.Equal(1, invocations.Count, "второй файл не отправлялся");
         Check.Equal(alpha, invocations[0][4]);
+    }
+
+    public static async Task TransferQueueSendsEveryPair()
+    {
+        using var temp = new TempDirectory();
+        var fixture = await FakeFixture.CreateAsync(
+            temp,
+            "100.64.0.100\tПервый ПК\n100.64.0.101\tВторой ПК\n");
+        Check.Equal(2, fixture.Targets.Count, "получены два устройства");
+        var alpha = await fixture.CreateFileAsync("alpha.txt", "A");
+        var beta = await fixture.CreateFileAsync("beta.txt", "B");
+        var logPath = Path.Combine(temp.DirectoryPath, "invocations.log");
+        var events = new List<TransferProgress>();
+
+        var items = TransferPlanner.CreateItems([alpha, beta], fixture.Targets);
+        Check.Equal(4, items.Count, "очередь содержит четыре пары");
+        Check.Equal(alpha, items[0].FilePath, "сначала первый файл первого устройства");
+        Check.Equal(fixture.Targets[0].Address, items[0].Target.Address);
+        Check.Equal(beta, items[1].FilePath);
+        Check.Equal(alpha, items[2].FilePath, "затем файлы второго устройства");
+        Check.Equal(fixture.Targets[1].Address, items[2].Target.Address);
+
+        await TestEnvironment.WithVariablesAsync(
+            new Dictionary<string, string?>
+            {
+                ["TAILSEND_FAKE_TARGETS_FILE"] = fixture.TargetsFile,
+                ["TAILSEND_FAKE_LOG"] = logPath,
+                ["TAILSEND_FAKE_FAIL_SUBSTRING"] = "beta.txt",
+                ["TAILSEND_FAKE_DELAY_MS"] = "0"
+            },
+            async () =>
+            {
+                var result = await fixture.Sender.SendAsync(
+                    items,
+                    new InlineProgress<TransferProgress>(events.Add));
+
+                Check.True(!result.WasStopped, "остановка не запрашивалась");
+                Check.Equal(4, result.Outcomes.Count, "выполнены все четыре пары");
+                Check.Equal(
+                    "True,False,True,False",
+                    string.Join(",", result.Outcomes.Select(outcome => outcome.Succeeded)),
+                    "beta не отправлен ни на одно устройство, alpha отправлен на оба");
+                Check.Equal(fixture.Targets[1].Address, result.Outcomes[3].Item.Target.Address);
+                Check.Equal(8, events.Count, "по два события на каждую пару");
+                Check.True(events.All(item => item.Total == 4), "общее количество передано во всех событиях");
+                Check.Equal(0, events[0].Index);
+                Check.Equal(2, events[4].Index, "второе устройство начинается с индекса 2");
+                Check.Equal(
+                    string.Join(",", new[]
+                    {
+                        TransferEventKind.Started, TransferEventKind.Succeeded,
+                        TransferEventKind.Started, TransferEventKind.Failed,
+                        TransferEventKind.Started, TransferEventKind.Succeeded,
+                        TransferEventKind.Started, TransferEventKind.Failed
+                    }),
+                    string.Join(",", events.Select(item => item.Kind)),
+                    "события по всем парам");
+            });
+
+        var invocations = await ReadInvocationsAsync(logPath);
+        Check.Equal(4, invocations.Count, "четыре запуска tailscale file cp");
+        Check.Equal(alpha, invocations[0][4]);
+        Check.Equal(fixture.Targets[0].ToCliArgument(), invocations[0][5]);
+        Check.Equal(alpha, invocations[2][4]);
+        Check.Equal(fixture.Targets[1].ToCliArgument(), invocations[2][5]);
     }
 
     public static Task FolderArchiveContainsSourceTree()
@@ -376,23 +444,24 @@ internal sealed class FakeFixture
 {
     private string _filePrefix = "file";
 
-    private FakeFixture(string targetsFile, TaildropTarget target, BatchSender sender)
+    private FakeFixture(string targetsFile, IReadOnlyList<TaildropTarget> targets, TransferQueue sender)
     {
         TargetsFile = targetsFile;
-        Target = target;
+        Targets = targets;
         Sender = sender;
     }
 
     public string TargetsFile { get; }
-    public TaildropTarget Target { get; }
-    public BatchSender Sender { get; }
+    public IReadOnlyList<TaildropTarget> Targets { get; }
+    public TaildropTarget Target => Targets[0];
+    public TransferQueue Sender { get; }
 
-    public static async Task<FakeFixture> CreateAsync(TempDirectory temp)
+    public static async Task<FakeFixture> CreateAsync(TempDirectory temp, string? targetsText = null)
     {
         var targetsFile = Path.Combine(temp.DirectoryPath, "targets.txt");
         await File.WriteAllTextAsync(
             targetsFile,
-            "100.64.0.100\tТестовый ПК\n",
+            targetsText ?? "100.64.0.100\tТестовый ПК\n",
             Encoding.UTF8);
 
         var client = new TailscaleClient(TestEnvironment.FakeTailscalePath());
@@ -408,8 +477,7 @@ internal sealed class FakeFixture
             Environment.SetEnvironmentVariable("TAILSEND_FAKE_TARGETS_FILE", previousTargets);
         }
 
-        var target = targets.Single();
-        var fixture = new FakeFixture(targetsFile, target, new BatchSender(client))
+        var fixture = new FakeFixture(targetsFile, targets, new TransferQueue(client))
         {
             _filePrefix = Guid.NewGuid().ToString("N")
         };
