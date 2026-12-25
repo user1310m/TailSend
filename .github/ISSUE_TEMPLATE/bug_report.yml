@@ -1,0 +1,70 @@
+name: Сообщение об ошибке
+description: Программа работает не так, как ожидалось
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Спасибо за сообщение. Не прикладывайте токены, пароли, приватные ключи
+        и содержимое личных файлов. Для уязвимостей используйте приватный канал
+        из SECURITY.md.
+
+  - type: input
+    id: windows
+    attributes:
+      label: Версия Windows
+      placeholder: "Windows 11 23H2, x64"
+    validations:
+      required: true
+
+  - type: input
+    id: tailscale
+    attributes:
+      label: Версия Tailscale
+      description: Вывод команды `tailscale version`
+      placeholder: "1.106.6"
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Шаги воспроизведения
+      placeholder: |
+        1. Запустить TailSend
+        2. Выбрать устройство ...
+        3. Нажать ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Ожидаемое поведение
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Фактическое поведение
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Журнал TailSend
+      description: Скопируйте строки из поля «Журнал». При необходимости замените имена устройств и пути на условные.
+      render: text
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Проверки
+      options:
+        - label: Tailscale запущен, а Taildrop включён на устройстве-получателе
+          required: true
+        - label: Я удалил(а) из сообщения токены, пароли и личные данные
+          required: true

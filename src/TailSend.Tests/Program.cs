@@ -1,0 +1,508 @@
+using System.Text;
+using System.Text.Json;
+using TailSend.Core;
+
+Console.OutputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+
+var tests = new (string Name, Func<Task> Run)[]
+{
+    ("Разбор целей Taildrop", Tests.ParseTargets),
+    ("Аргумент цели для IPv4 и IPv6", Tests.FormatTargetArgument),
+    ("Сохранение и загрузка настроек", Tests.SettingsRoundTrip),
+    ("Поиск tailscale.exe по переменной окружения", Tests.LocatorUsesOverride),
+    ("Получение целей через заглушку tailscale.exe", Tests.FakeListsTargets),
+    ("Ошибка подключения к tailscaled", Tests.FriendlyConnectionError),
+    ("Отсутствующий tailscale.exe", Tests.MissingExecutable),
+    ("Пакетная отправка: успех, ошибка, успех", Tests.BatchContinuesAfterFailure),
+    ("Пакетная отправка: отсутствующий файл", Tests.BatchReportsMissingFile),
+    ("Остановка после текущего файла", Tests.StopAfterCurrentFile)
+};
+
+var failed = 0;
+foreach (var test in tests)
+{
+    try
+    {
+        await test.Run();
+        Console.WriteLine("PASS  " + test.Name);
+    }
+    catch (Exception ex)
+    {
+        failed++;
+        Console.WriteLine("FAIL  " + test.Name);
+        Console.WriteLine(ex);
+    }
+}
+
+Console.WriteLine();
+Console.WriteLine($"Итого: {tests.Length - failed} из {tests.Length} тестов прошли.");
+return failed == 0 ? 0 : 1;
+
+internal static class Tests
+{
+    public static Task ParseTargets()
+    {
+        var output = string.Join("\n",
+        [
+            "100.64.0.4\tZeta",
+            "fd7a:115c:a1e0::1\tАльфа\toffline; last seen 5m ago",
+            "100.64.0.2\tBeta\tunknown-status; last seen 1h ago",
+            "это не цель",
+            "\tБезАдреса\tignored",
+            ""
+        ]);
+
+        var targets = TaildropTargetParser.Parse(output);
+        Check.Equal(3, targets.Count, "количество целей");
+        Check.Equal("Zeta", targets[0].Name, "первой идёт онлайн-цель");
+        Check.Equal(TaildropAvailability.Online, targets[0].Availability);
+        Check.Equal("Beta", targets[1].Name, "второй идёт цель с неизвестным статусом");
+        Check.Equal(TaildropAvailability.Unknown, targets[1].Availability);
+        Check.Equal("Альфа", targets[2].Name, "последней идёт офлайн-цель");
+        Check.Equal(TaildropAvailability.Offline, targets[2].Availability);
+        Check.True(targets[2].Detail.StartsWith("offline", StringComparison.Ordinal), "detail офлайн-цели сохранён");
+        Check.Equal("Альфа (офлайн)", targets[2].DisplayName);
+        return Task.CompletedTask;
+    }
+
+    public static Task FormatTargetArgument()
+    {
+        var ipv4 = new TaildropTarget("100.64.0.2", "PC", TaildropAvailability.Online);
+        var ipv6 = new TaildropTarget("fd7a:115c:a1e0::1", "PC", TaildropAvailability.Online);
+        var bracketed = new TaildropTarget("[fd7a:115c:a1e0::1]", "PC", TaildropAvailability.Online);
+
+        Check.Equal("100.64.0.2:", ipv4.ToCliArgument());
+        Check.Equal("[fd7a:115c:a1e0::1]:", ipv6.ToCliArgument());
+        Check.Equal("[fd7a:115c:a1e0::1]:", bracketed.ToCliArgument());
+        return Task.CompletedTask;
+    }
+
+    public static Task SettingsRoundTrip()
+    {
+        using var temp = new TempDirectory();
+        var store = new SettingsStore(Path.Combine(temp.DirectoryPath, "nested", "settings.json"));
+        var expectedPath = @"C:\Fake\Tailscale\tailscale.exe";
+
+        store.Save(new AppSettings { TailscalePath = expectedPath });
+        var loaded = store.Load();
+
+        Check.Equal(expectedPath, loaded.TailscalePath, "путь к CLI сохранён");
+        Check.True(File.Exists(store.FilePath), "файл настроек создан");
+        return Task.CompletedTask;
+    }
+
+    public static async Task LocatorUsesOverride()
+    {
+        var fake = TestEnvironment.FakeTailscalePath();
+        await TestEnvironment.WithVariablesAsync(
+            new Dictionary<string, string?> { ["TAILSEND_TAILSCALE_PATH"] = fake },
+            () =>
+            {
+                Check.Equal(Path.GetFullPath(fake), TailscaleLocator.FindExecutable(), "найден заданный путь");
+                return Task.CompletedTask;
+            });
+    }
+
+    public static async Task FakeListsTargets()
+    {
+        using var temp = new TempDirectory();
+        var targetsFile = Path.Combine(temp.DirectoryPath, "targets.txt");
+        await File.WriteAllTextAsync(targetsFile,
+            "100.64.0.20\tРабочий ПК\n100.64.0.21\tНоутбук\toffline; last seen 2m ago\n", Encoding.UTF8);
+
+        await TestEnvironment.WithVariablesAsync(
+            new Dictionary<string, string?> { ["TAILSEND_FAKE_TARGETS_FILE"] = targetsFile },
+            async () =>
+            {
+                var client = new TailscaleClient(TestEnvironment.FakeTailscalePath());
+                var targets = await client.GetTargetsAsync();
+                Check.Equal(2, targets.Count, "получено две цели");
+                Check.Equal("Рабочий ПК", targets[0].Name, "кириллическое имя прочитано");
+                Check.Equal(TaildropAvailability.Offline, targets[1].Availability);
+            });
+    }
+
+    public static async Task FriendlyConnectionError()
+    {
+        await TestEnvironment.WithVariablesAsync(
+            new Dictionary<string, string?>
+            {
+                ["TAILSEND_FAKE_LIST_EXIT"] = "1",
+                ["TAILSEND_FAKE_LIST_ERROR"] =
+                    "failed to connect to local tailscaled (fake): Access is denied"
+            },
+            async () =>
+            {
+                var client = new TailscaleClient(TestEnvironment.FakeTailscalePath());
+                var error = await Check.ThrowsAsync<TailscaleException>(() => client.GetTargetsAsync());
+                Check.Contains("Не удалось подключиться к Tailscale", error.Message);
+                Check.Contains("Access is denied", error.Message);
+            });
+    }
+
+    public static async Task MissingExecutable()
+    {
+        using var temp = new TempDirectory();
+        var missingPath = Path.Combine(temp.DirectoryPath, "missing-tailscale.exe");
+        var client = new TailscaleClient(missingPath);
+
+        var listError = await Check.ThrowsAsync<TailscaleException>(() => client.GetTargetsAsync());
+        Check.Contains("не найден", listError.Message);
+
+        var file = Path.Combine(temp.DirectoryPath, "sample.txt");
+        await File.WriteAllTextAsync(file, "sample");
+        var sendResult = await client.SendFileAsync(
+            file,
+            new TaildropTarget("100.64.0.2", "PC", TaildropAvailability.Online));
+        Check.True(!sendResult.Succeeded, "отправка должна завершиться ошибкой");
+        Check.Contains("не найден", sendResult.Error);
+    }
+
+    public static async Task BatchContinuesAfterFailure()
+    {
+        using var temp = new TempDirectory();
+        var fixture = await FakeFixture.CreateAsync(temp);
+        var alpha = await fixture.CreateFileAsync("alpha.txt", "A");
+        var beta = await fixture.CreateFileAsync("beta.txt", "B");
+        var gamma = await fixture.CreateFileAsync("gamma.txt", "C");
+        var logPath = Path.Combine(temp.DirectoryPath, "invocations.log");
+        var events = new List<BatchProgress>();
+
+        await TestEnvironment.WithVariablesAsync(
+            new Dictionary<string, string?>
+            {
+                ["TAILSEND_FAKE_TARGETS_FILE"] = fixture.TargetsFile,
+                ["TAILSEND_FAKE_LOG"] = logPath,
+                ["TAILSEND_FAKE_FAIL_SUBSTRING"] = "beta.txt",
+                ["TAILSEND_FAKE_DELAY_MS"] = "0"
+            },
+            async () =>
+            {
+                var result = await fixture.Sender.SendAsync(
+                    [alpha, beta, gamma],
+                    fixture.Target,
+                    new InlineProgress<BatchProgress>(events.Add));
+
+                Check.True(!result.WasStopped, "остановка не запрашивалась");
+                Check.Equal(3, result.Outcomes.Count);
+                Check.True(result.Outcomes[0].Succeeded, "alpha отправлен");
+                Check.True(!result.Outcomes[1].Succeeded, "beta должен завершиться ошибкой");
+                Check.Contains("beta.txt", result.Outcomes[1].Error);
+                Check.True(result.Outcomes[2].Succeeded, "gamma отправлен после ошибки");
+
+                var kinds = events.Select(item => item.Kind).ToArray();
+                Check.Equal(
+                    string.Join(",", new[]
+                    {
+                        BatchEventKind.Started, BatchEventKind.Succeeded,
+                        BatchEventKind.Started, BatchEventKind.Failed,
+                        BatchEventKind.Started, BatchEventKind.Succeeded
+                    }),
+                    string.Join(",", kinds),
+                    "события по каждому файлу");
+            });
+
+        var invocations = await ReadInvocationsAsync(logPath);
+        Check.Equal(3, invocations.Count, "три запуска tailscale file cp");
+        var expected = new[]
+        {
+            "file", "cp", "--update-interval=0", "--", alpha, "100.64.0.100:"
+        };
+        Check.Equal(JsonSerializer.Serialize(expected), JsonSerializer.Serialize(invocations[0]),
+            "точные аргументы вызова без оболочки");
+        Check.Equal(alpha, invocations[0][4]);
+        Check.Equal("100.64.0.100:", invocations[0][5]);
+        Check.Equal(gamma, invocations[2][4]);
+    }
+
+    public static async Task BatchReportsMissingFile()
+    {
+        using var temp = new TempDirectory();
+        var fixture = await FakeFixture.CreateAsync(temp);
+        var existing = await fixture.CreateFileAsync("existing.txt", "X");
+        var missing = Path.Combine(temp.DirectoryPath, "disappeared.txt");
+        var logPath = Path.Combine(temp.DirectoryPath, "invocations.log");
+
+        await TestEnvironment.WithVariablesAsync(
+            new Dictionary<string, string?>
+            {
+                ["TAILSEND_FAKE_TARGETS_FILE"] = fixture.TargetsFile,
+                ["TAILSEND_FAKE_LOG"] = logPath,
+                ["TAILSEND_FAKE_FAIL_SUBSTRING"] = null
+            },
+            async () =>
+            {
+                var result = await fixture.Sender.SendAsync([missing, existing], fixture.Target);
+                Check.Equal(2, result.Outcomes.Count);
+                Check.True(!result.Outcomes[0].Succeeded, "отсутствующий файл не отправлен");
+                Check.Contains("Файл не найден", result.Outcomes[0].Error);
+                Check.True(result.Outcomes[1].Succeeded, "следующий файл отправлен");
+            });
+
+        var invocations = await ReadInvocationsAsync(logPath);
+        Check.Equal(1, invocations.Count, "CLI запускался только для существующего файла");
+        Check.Equal(existing, invocations[0][4]);
+    }
+
+    public static async Task StopAfterCurrentFile()
+    {
+        using var temp = new TempDirectory();
+        var fixture = await FakeFixture.CreateAsync(temp);
+        var alpha = await fixture.CreateFileAsync("alpha.txt", "A");
+        var beta = await fixture.CreateFileAsync("beta.txt", "B");
+        var logPath = Path.Combine(temp.DirectoryPath, "invocations.log");
+        var events = new List<BatchProgress>();
+
+        await TestEnvironment.WithVariablesAsync(
+            new Dictionary<string, string?>
+            {
+                ["TAILSEND_FAKE_TARGETS_FILE"] = fixture.TargetsFile,
+                ["TAILSEND_FAKE_LOG"] = logPath,
+                ["TAILSEND_FAKE_FAIL_SUBSTRING"] = null
+            },
+            async () =>
+            {
+                using var stopCts = new CancellationTokenSource();
+                var progress = new InlineProgress<BatchProgress>(item =>
+                {
+                    events.Add(item);
+                    if (item.Kind == BatchEventKind.Started)
+                    {
+                        stopCts.Cancel();
+                    }
+                });
+
+                var result = await fixture.Sender.SendAsync([alpha, beta], fixture.Target, progress, stopCts.Token);
+
+                Check.True(result.WasStopped, "отправка должна быть остановлена");
+                Check.Equal(1, result.Outcomes.Count, "текущий файл завершён, следующий не начат");
+                Check.True(result.Outcomes[0].Succeeded, "текущий файл отправлен");
+                Check.Equal(
+                    string.Join(",", new[]
+                    {
+                        BatchEventKind.Started, BatchEventKind.Succeeded, BatchEventKind.Stopped
+                    }),
+                    string.Join(",", events.Select(item => item.Kind)),
+                    "события остановки");
+            });
+
+        var invocations = await ReadInvocationsAsync(logPath);
+        Check.Equal(1, invocations.Count, "второй файл не отправлялся");
+        Check.Equal(alpha, invocations[0][4]);
+    }
+
+    private static async Task<List<string[]>> ReadInvocationsAsync(string logPath)
+    {
+        if (!File.Exists(logPath))
+        {
+            return [];
+        }
+
+        var lines = await File.ReadAllLinesAsync(logPath, Encoding.UTF8);
+        return lines
+            .Where(line => line.Length > 0)
+            .Select(line => JsonSerializer.Deserialize<string[]>(line)
+                ?? throw new InvalidOperationException("Пустая запись в журнале заглушки."))
+            .ToList();
+    }
+}
+
+internal sealed class FakeFixture
+{
+    private string _filePrefix = "file";
+
+    private FakeFixture(string targetsFile, TaildropTarget target, BatchSender sender)
+    {
+        TargetsFile = targetsFile;
+        Target = target;
+        Sender = sender;
+    }
+
+    public string TargetsFile { get; }
+    public TaildropTarget Target { get; }
+    public BatchSender Sender { get; }
+
+    public static async Task<FakeFixture> CreateAsync(TempDirectory temp)
+    {
+        var targetsFile = Path.Combine(temp.DirectoryPath, "targets.txt");
+        await File.WriteAllTextAsync(
+            targetsFile,
+            "100.64.0.100\tТестовый ПК\n",
+            Encoding.UTF8);
+
+        var client = new TailscaleClient(TestEnvironment.FakeTailscalePath());
+        var previousTargets = Environment.GetEnvironmentVariable("TAILSEND_FAKE_TARGETS_FILE");
+        IReadOnlyList<TaildropTarget> targets;
+        try
+        {
+            Environment.SetEnvironmentVariable("TAILSEND_FAKE_TARGETS_FILE", targetsFile);
+            targets = await client.GetTargetsAsync();
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("TAILSEND_FAKE_TARGETS_FILE", previousTargets);
+        }
+
+        var target = targets.Single();
+        var fixture = new FakeFixture(targetsFile, target, new BatchSender(client))
+        {
+            _filePrefix = Guid.NewGuid().ToString("N")
+        };
+        return fixture;
+    }
+
+    public async Task<string> CreateFileAsync(string logicalName, string content)
+    {
+        // Уникальный GUID в имени исключает случайное совпадение с подстрокой
+        // ошибки из другого теста, даже если тесты когда-нибудь будут параллельны.
+        var path = Path.Combine(Path.GetDirectoryName(TargetsFile)!, $"{_filePrefix}-{logicalName}");
+        await File.WriteAllTextAsync(path, content, Encoding.UTF8);
+        return path;
+    }
+}
+
+internal sealed class TempDirectory : IDisposable
+{
+    private static readonly string Root = Path.Combine(Path.GetTempPath(), "TailSendTests");
+
+    public TempDirectory()
+    {
+        DirectoryPath = System.IO.Path.Combine(Root, Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(DirectoryPath);
+    }
+
+    public string DirectoryPath { get; }
+
+    public void Dispose()
+    {
+        try
+        {
+            if (Directory.Exists(DirectoryPath)
+                && DirectoryPath.StartsWith(Root, StringComparison.OrdinalIgnoreCase))
+            {
+                Directory.Delete(DirectoryPath, recursive: true);
+            }
+        }
+        catch (IOException)
+        {
+            // Временный каталог не является результатом теста; не маскируем итог.
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // То же самое: не маскируем итог теста ошибкой очистки.
+        }
+    }
+}
+
+internal static class TestEnvironment
+{
+    public static string FakeTailscalePath()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        DirectoryInfo? root = null;
+        while (directory is not null)
+        {
+            if (File.Exists(Path.Combine(directory.FullName, "TailSend.sln")))
+            {
+                root = directory;
+                break;
+            }
+
+            directory = directory.Parent;
+        }
+
+        if (root is null)
+        {
+            throw new InvalidOperationException("Не найден корень репозитория TailSend (TailSend.sln).");
+        }
+
+        var configuration = new DirectoryInfo(AppContext.BaseDirectory).Parent?.Name ?? "Debug";
+        var fakePath = Path.Combine(
+            root.FullName,
+            "src",
+            "TailSend.FakeTailscale",
+            "bin",
+            configuration,
+            "net10.0",
+            "TailSend.FakeTailscale.exe");
+        if (!File.Exists(fakePath))
+        {
+            throw new FileNotFoundException("Не найдена собранная заглушка Tailscale.", fakePath);
+        }
+
+        return fakePath;
+    }
+
+    public static async Task WithVariablesAsync(
+        IReadOnlyDictionary<string, string?> values,
+        Func<Task> action)
+    {
+        var previous = values.Keys.ToDictionary(key => key, Environment.GetEnvironmentVariable);
+        try
+        {
+            foreach (var pair in values)
+            {
+                Environment.SetEnvironmentVariable(pair.Key, pair.Value);
+            }
+
+            await action();
+        }
+        finally
+        {
+            foreach (var pair in previous)
+            {
+                Environment.SetEnvironmentVariable(pair.Key, pair.Value);
+            }
+        }
+    }
+}
+
+internal sealed class InlineProgress<T>(Action<T> handler) : IProgress<T>
+{
+    public void Report(T value) => handler(value);
+}
+
+internal static class Check
+{
+    public static void True(bool condition, string? message = null)
+    {
+        if (!condition)
+        {
+            throw new Exception("Проверка не пройдена: " + (message ?? "условие ложно"));
+        }
+    }
+
+    public static void Equal<T>(T expected, T actual, string? message = null)
+    {
+        if (!EqualityComparer<T>.Default.Equals(expected, actual))
+        {
+            throw new Exception(
+                $"Проверка не пройдена: {message ?? "значения не равны"}. Ожидалось «{expected}», получено «{actual}».");
+        }
+    }
+
+    public static void Contains(string expectedSubstring, string? actual, string? message = null)
+    {
+        if (actual is null || !actual.Contains(expectedSubstring, StringComparison.Ordinal))
+        {
+            throw new Exception(
+                $"Проверка не пройдена: {message ?? "подстрока не найдена"}. "
+                + $"Ожидалось вхождение «{expectedSubstring}», получено «{actual}».");
+        }
+    }
+
+    public static async Task<TException> ThrowsAsync<TException>(Func<Task> action)
+        where TException : Exception
+    {
+        try
+        {
+            await action();
+        }
+        catch (TException ex)
+        {
+            return ex;
+        }
+
+        throw new Exception($"Ожидалось исключение {typeof(TException).Name}, но оно не было вызвано.");
+    }
+}

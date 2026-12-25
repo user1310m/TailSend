@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <RootNamespace>TailSend.App</RootNamespace>
+    <AssemblyName>TailSend</AssemblyName>
+    <ApplicationIcon>Assets\TailSend.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Product>TailSend</Product>
+    <AssemblyTitle>TailSend</AssemblyTitle>
+    <Description>Отправка файлов на устройства Tailscale через Taildrop</Description>
+    <Version>1.0.0</Version>
+    <FileVersion>1.0.0.0</FileVersion>
+    <SatelliteResourceLanguages>ru</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\TailSend.Core\TailSend.Core.csproj" />
+  </ItemGroup>
+</Project>

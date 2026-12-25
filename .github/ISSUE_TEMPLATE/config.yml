@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Сообщить об уязвимости
+    url: https://github.com/user1310m/TailSend/security/advisories/new
+    about: Не публикуйте сведения об уязвимости в открытых Issues.
+  - name: Скачать последнюю версию
+    url: https://github.com/user1310m/TailSend/releases/latest
+    about: Готовый EXE и примечания к релизам.
