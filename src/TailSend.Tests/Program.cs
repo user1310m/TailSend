@@ -19,6 +19,11 @@ var tests = new (string Name, Func<Task> Run)[]
     ("Очередь: отсутствующий файл", Tests.TransferQueueReportsMissingFile),
     ("Очередь: два устройства и два файла", Tests.TransferQueueSendsEveryPair),
     ("Очередь: остановка после текущей", Tests.StopAfterCurrentTransfer),
+    ("CLI: справка", Tests.CliHelp),
+    ("CLI: список устройств", Tests.CliListsTargets),
+    ("CLI: отправка на два устройства", Tests.CliSendsFilesToTwoTargets),
+    ("CLI: неизвестное устройство", Tests.CliUnknownTarget),
+    ("CLI: ошибка отправки даёт код 1", Tests.CliReportsFailedTransfer),
     ("Папка упаковывается в ZIP", Tests.FolderArchiveContainsSourceTree),
     ("Имена временных архивов уникальны", Tests.FolderArchiveNamesAreUnique),
     ("Ошибки упаковки папок", Tests.FolderArchiveErrors)
@@ -389,6 +394,162 @@ internal static class Tests
         Check.Equal(fixture.Targets[0].ToCliArgument(), invocations[0][5]);
         Check.Equal(alpha, invocations[2][4]);
         Check.Equal(fixture.Targets[1].ToCliArgument(), invocations[2][5]);
+    }
+
+    public static async Task CliHelp()
+    {
+        using var temp = new TempDirectory();
+        var output = new StringWriter();
+        var error = new StringWriter();
+        var exitCode = await new TailSendCli(
+            cliPath: "unused",
+            archiveDirectory: Path.Combine(temp.DirectoryPath, "outbox"))
+            .RunAsync(["--help"], output, error);
+
+        Check.Equal(0, exitCode, "код выхода справки");
+        Check.Contains("Использование:", output.ToString());
+        Check.Contains("--target", output.ToString());
+        Check.Equal(string.Empty, error.ToString(), "справка не пишет в stderr");
+    }
+
+    public static async Task CliListsTargets()
+    {
+        using var temp = new TempDirectory();
+        var fixture = await FakeFixture.CreateAsync(
+            temp,
+            "100.64.0.100\tПервый ПК\n100.64.0.101\tВторой ПК\toffline; last seen 5m ago\n");
+        var output = new StringWriter();
+        var error = new StringWriter();
+        var exitCode = -1;
+
+        await TestEnvironment.WithVariablesAsync(
+            new Dictionary<string, string?> { ["TAILSEND_FAKE_TARGETS_FILE"] = fixture.TargetsFile },
+            async () =>
+            {
+                exitCode = await new TailSendCli(
+                    cliPath: TestEnvironment.FakeTailscalePath(),
+                    archiveDirectory: Path.Combine(temp.DirectoryPath, "outbox"))
+                    .RunAsync(["list"], output, error);
+            });
+
+        Check.Equal(0, exitCode, "код выхода list");
+        Check.Equal(string.Empty, error.ToString(), "list не пишет в stderr");
+        var text = output.ToString();
+        Check.Contains("Первый ПК", text);
+        Check.Contains("Второй ПК", text);
+        Check.Contains("100.64.0.101", text);
+        Check.Contains("офлайн", text);
+        Check.Contains("онлайн", text);
+    }
+
+    public static async Task CliSendsFilesToTwoTargets()
+    {
+        using var temp = new TempDirectory();
+        var fixture = await FakeFixture.CreateAsync(
+            temp,
+            "100.64.0.100\tПервый ПК\n100.64.0.101\tВторой ПК\n");
+        var alpha = await fixture.CreateFileAsync("alpha.txt", "A");
+        var beta = await fixture.CreateFileAsync("beta.txt", "B");
+        var logPath = Path.Combine(temp.DirectoryPath, "invocations.log");
+        var output = new StringWriter();
+        var error = new StringWriter();
+        var exitCode = -1;
+
+        await TestEnvironment.WithVariablesAsync(
+            new Dictionary<string, string?>
+            {
+                ["TAILSEND_FAKE_TARGETS_FILE"] = fixture.TargetsFile,
+                ["TAILSEND_FAKE_LOG"] = logPath,
+                ["TAILSEND_FAKE_FAIL_SUBSTRING"] = null,
+                ["TAILSEND_FAKE_DELAY_MS"] = "0"
+            },
+            async () =>
+            {
+                exitCode = await new TailSendCli(
+                    cliPath: TestEnvironment.FakeTailscalePath(),
+                    archiveDirectory: Path.Combine(temp.DirectoryPath, "outbox"))
+                    .RunAsync(
+                    [
+                        "send", "--target", "Первый ПК", "--target", "100.64.0.101",
+                        "--file", alpha, "--file", beta
+                    ], output, error);
+            });
+
+        Check.Equal(0, exitCode, "код выхода send");
+        Check.Equal(string.Empty, error.ToString(), "успешная отправка не пишет в stderr");
+        Check.Contains("Готово: успешно 4, ошибок 0.", output.ToString());
+
+        var invocations = await ReadInvocationsAsync(logPath);
+        Check.Equal(4, invocations.Count, "CLI выполнил четыре пары");
+        var firstTarget = fixture.Targets.Single(target => target.Name == "Первый ПК");
+        var secondTarget = fixture.Targets.Single(target => target.Name == "Второй ПК");
+        Check.Equal(alpha, invocations[0][4]);
+        Check.Equal(firstTarget.ToCliArgument(), invocations[0][5]);
+        Check.Equal(beta, invocations[1][4]);
+        Check.Equal(secondTarget.ToCliArgument(), invocations[2][5]);
+    }
+
+    public static async Task CliUnknownTarget()
+    {
+        using var temp = new TempDirectory();
+        var fixture = await FakeFixture.CreateAsync(temp);
+        var file = await fixture.CreateFileAsync("alpha.txt", "A");
+        var output = new StringWriter();
+        var error = new StringWriter();
+        var exitCode = -1;
+
+        await TestEnvironment.WithVariablesAsync(
+            new Dictionary<string, string?> { ["TAILSEND_FAKE_TARGETS_FILE"] = fixture.TargetsFile },
+            async () =>
+            {
+                exitCode = await new TailSendCli(
+                    cliPath: TestEnvironment.FakeTailscalePath(),
+                    archiveDirectory: Path.Combine(temp.DirectoryPath, "outbox"))
+                    .RunAsync(
+                        ["send", "--target", "Нет такого устройства", "--file", file],
+                        output,
+                        error);
+            });
+
+        Check.Equal(2, exitCode, "неизвестная цель — код 2");
+        Check.Contains("не найдено", error.ToString());
+        Check.Contains("Тестовый ПК", error.ToString());
+        Check.Equal(string.Empty, output.ToString(), "до ошибки цель не отправлялась");
+    }
+
+    public static async Task CliReportsFailedTransfer()
+    {
+        using var temp = new TempDirectory();
+        var fixture = await FakeFixture.CreateAsync(temp);
+        var file = await fixture.CreateFileAsync("alpha.txt", "A");
+        var logPath = Path.Combine(temp.DirectoryPath, "invocations.log");
+        var output = new StringWriter();
+        var error = new StringWriter();
+        var exitCode = -1;
+
+        await TestEnvironment.WithVariablesAsync(
+            new Dictionary<string, string?>
+            {
+                ["TAILSEND_FAKE_TARGETS_FILE"] = fixture.TargetsFile,
+                ["TAILSEND_FAKE_LOG"] = logPath,
+                ["TAILSEND_FAKE_FAIL_SUBSTRING"] = "alpha.txt",
+                ["TAILSEND_FAKE_DELAY_MS"] = "0"
+            },
+            async () =>
+            {
+                exitCode = await new TailSendCli(
+                    cliPath: TestEnvironment.FakeTailscalePath(),
+                    archiveDirectory: Path.Combine(temp.DirectoryPath, "outbox"))
+                    .RunAsync(
+                        ["send", "--target", fixture.Target.Address, "--file", file],
+                        output,
+                        error);
+            });
+
+        Check.Equal(1, exitCode, "ошибка отправки — код 1");
+        Check.Contains("ошибка", error.ToString());
+        Check.Contains("alpha.txt", error.ToString());
+        Check.Contains("Готово: успешно 0, ошибок 1.", output.ToString());
     }
 
     public static Task FolderArchiveContainsSourceTree()

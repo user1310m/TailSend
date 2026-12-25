@@ -16,6 +16,7 @@ public sealed partial class MainForm
     private readonly CheckedListBox _targetList = new();
     private readonly Button _refreshButton = new();
     private readonly Button _settingsButton = new();
+    private readonly Button _explorerButton = new();
     private readonly Label _targetStatusLabel = new();
 
     private readonly ListView _filesList = new();
@@ -73,7 +74,7 @@ public sealed partial class MainForm
         ResumeLayout(performLayout: true);
     }
 
-    private static Panel CreateHeader()
+    private Panel CreateHeader()
     {
         var header = new Panel
         {
@@ -103,6 +104,16 @@ public sealed partial class MainForm
 
         header.Controls.Add(title);
         header.Controls.Add(subtitle);
+
+        _explorerButton.Text = "Проводник…";
+        _explorerButton.Width = 142;
+        _explorerButton.Height = 30;
+        _explorerButton.Location = new Point(header.ClientSize.Width - _explorerButton.Width, 8);
+        _explorerButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        _explorerButton.TabIndex = 12;
+        _explorerButton.AccessibleName = "Настроить контекстное меню Проводника";
+        StyleSecondaryButton(_explorerButton);
+        header.Controls.Add(_explorerButton);
         return header;
     }
 

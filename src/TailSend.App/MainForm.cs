@@ -14,8 +14,12 @@ public sealed partial class MainForm : Form
     private readonly HashSet<string> _temporaryFiles = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _archiveSources = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<TransferItem> _failedItems = [];
+    private readonly List<string> _initialPaths;
     private readonly NotifyIcon _trayIcon = new();
     private readonly ContextMenuStrip _trayMenu = new();
+    private readonly ContextMenuStrip _explorerMenu = new();
+    private readonly ToolStripMenuItem _explorerInstallItem = new();
+    private readonly ToolStripMenuItem _explorerUninstallItem = new();
     private readonly System.Windows.Forms.Timer _refreshTimer = new() { Interval = 30_000 };
 
     private string? _cliPath;
@@ -30,13 +34,20 @@ public sealed partial class MainForm : Form
     private Icon? _ownedTrayIcon;
 
     public MainForm()
+        : this(null)
     {
+    }
+
+    public MainForm(IReadOnlyList<string>? initialPaths)
+    {
+        _initialPaths = initialPaths?.ToList() ?? [];
         _settingsStore = SettingsStore.CreateDefault();
         _settings = _settingsStore.Load();
 
         InitializeComponent();
         ApplySavedWindowSettings();
         InitializeTrayIcon();
+        InitializeExplorerMenu();
         ConfigureClientFromSettings();
         _refreshTimer.Tick += RefreshTimer_Tick;
 
@@ -73,6 +84,12 @@ public sealed partial class MainForm : Form
         {
             _refreshTimer.Start();
         }
+
+        if (_initialPaths.Count > 0)
+        {
+            await AddPathsAsync(_initialPaths);
+            _initialPaths.Clear();
+        }
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
@@ -104,6 +121,7 @@ public sealed partial class MainForm : Form
         _trayIcon.Visible = false;
         _trayIcon.Dispose();
         _trayMenu.Dispose();
+        _explorerMenu.Dispose();
         _ownedTrayIcon?.Dispose();
         CleanupTemporaryFiles();
         base.OnFormClosed(e);
@@ -158,6 +176,68 @@ public sealed partial class MainForm : Form
 
         _trayIcon.DoubleClick += (_, _) => RestoreFromTray();
         _trayIcon.Visible = true;
+    }
+
+    private void InitializeExplorerMenu()
+    {
+        _explorerInstallItem.Text = "Добавить «Открыть в TailSend» в меню Проводника";
+        _explorerUninstallItem.Text = "Удалить пункт из меню Проводника";
+        _explorerInstallItem.Click += ExplorerInstallItem_Click;
+        _explorerUninstallItem.Click += ExplorerUninstallItem_Click;
+        _explorerMenu.Items.Add(_explorerInstallItem);
+        _explorerMenu.Items.Add(_explorerUninstallItem);
+        _explorerMenu.Opening += (_, _) => _explorerUninstallItem.Enabled = ExplorerContextMenu.HasEntries();
+        _explorerButton.ContextMenuStrip = _explorerMenu;
+        _explorerButton.Click += (_, _) =>
+        {
+            _explorerUninstallItem.Enabled = ExplorerContextMenu.HasEntries();
+            _explorerMenu.Show(_explorerButton, new Point(0, _explorerButton.Height));
+        };
+    }
+
+    private void ExplorerInstallItem_Click(object? sender, EventArgs e)
+    {
+        try
+        {
+            var exePath = Environment.ProcessPath ?? Application.ExecutablePath;
+            ExplorerContextMenu.Install(exePath);
+            AppendLog(
+                "Пункт «Открыть в TailSend» добавлен в контекстное меню Проводника для файлов и папок.");
+            _statusLabel.Text = "Пункт «Открыть в TailSend» добавлен в меню Проводника.";
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException
+            or System.Security.SecurityException
+            or IOException
+            or InvalidOperationException)
+        {
+            MessageBox.Show(
+                this,
+                "Не удалось изменить контекстное меню Проводника:\n\n" + ex.Message,
+                "TailSend",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Warning);
+        }
+    }
+
+    private void ExplorerUninstallItem_Click(object? sender, EventArgs e)
+    {
+        try
+        {
+            ExplorerContextMenu.Uninstall();
+            AppendLog("Пункт «Открыть в TailSend» удалён из контекстного меню Проводника.");
+            _statusLabel.Text = "Пункт «Открыть в TailSend» удалён из меню Проводника.";
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException
+            or System.Security.SecurityException
+            or IOException)
+        {
+            MessageBox.Show(
+                this,
+                "Не удалось изменить контекстное меню Проводника:\n\n" + ex.Message,
+                "TailSend",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Warning);
+        }
     }
 
     private void RestoreFromTray()

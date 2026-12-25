@@ -36,7 +36,7 @@ jobs:
           if (-not (Test-Path -LiteralPath $notes)) {
               throw "Release notes not found: $notes"
           }
-          gh release create $tag dist/TailSend.exe dist/SHA256SUMS.txt `
+          gh release create $tag dist/TailSend.exe dist/TailSend.Cli.exe dist/SHA256SUMS.txt `
               --title "TailSend $($tag.TrimStart('v'))" `
               --notes-file $notes `
               --verify-tag
