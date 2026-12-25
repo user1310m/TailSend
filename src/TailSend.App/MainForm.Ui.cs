@@ -294,7 +294,7 @@ public sealed partial class MainForm
         StyleSecondaryButton(_stopButton);
         actions.Controls.Add(_stopButton, 1, 0);
 
-        _retryButton.Text = "Повторить ошибки";
+        _retryButton.Text = "Повторить неудачные";
         _retryButton.Width = 190;
         _retryButton.Height = 36;
         _retryButton.Margin = new Padding(0, 2, 12, 0);

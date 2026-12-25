@@ -983,7 +983,7 @@ public sealed partial class MainForm : Form
             .Select(group => group.First())
             .ToList();
         AppendLog(
-            $"{(isRetry ? "Повторяю ошибки" : "Начинаю отправку")}: файлов — {fileCount}, "
+            $"{(isRetry ? "Повторяю неудачные отправки" : "Начинаю отправку")}: файлов — {fileCount}, "
             + $"устройств — {distinctTargets.Count}, "
             + $"всего отправок — {items.Count}. Устройства: "
             + string.Join(", ", distinctTargets.Select(target => $"«{target.Name}»")) + ".");
@@ -1186,7 +1186,9 @@ public sealed partial class MainForm : Form
         _stopButton.Enabled = _sending && _sendStopCts is { IsCancellationRequested: false };
         var retryCount = GetRetryItems().Count;
         _retryButton.Enabled = !busy && retryCount > 0;
-        _retryButton.Text = retryCount > 0 ? $"Повторить ошибки ({retryCount})" : "Повторить ошибки";
+        _retryButton.Text = retryCount > 0
+            ? $"Повторить неудачные ({retryCount})"
+            : "Повторить неудачные";
         _filesList.Enabled = !busy;
         _progressBar.Enabled = !busy;
         UpdateFilesSummary();
