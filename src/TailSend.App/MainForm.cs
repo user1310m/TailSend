@@ -12,6 +12,7 @@ public sealed partial class MainForm : Form
         new(Path.Combine(Path.GetTempPath(), "TailSend", "outbox"));
     private readonly HashSet<string> _temporaryFiles = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _archiveSources = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<TransferItem> _failedItems = [];
 
     private string? _cliPath;
     private TailscaleClient? _client;
@@ -47,6 +48,8 @@ public sealed partial class MainForm : Form
         _filesHintLabel.DragDrop += DragDropHandler;
         _sendButton.Click += SendButton_Click;
         _stopButton.Click += StopButton_Click;
+        _retryButton.Click += RetryButton_Click;
+        _copyLogButton.Click += CopyLogButton_Click;
 
         UpdateControls();
     }
@@ -578,6 +581,8 @@ public sealed partial class MainForm : Form
         var path = _files[index];
         _files.RemoveAt(index);
         _filesList.Items.RemoveAt(index);
+        _failedItems.RemoveAll(item =>
+            string.Equals(item.FilePath, path, StringComparison.OrdinalIgnoreCase));
         if (_temporaryFiles.Remove(path))
         {
             _archiveSources.Remove(path);
@@ -598,6 +603,7 @@ public sealed partial class MainForm : Form
         var count = _files.Count;
         CleanupTemporaryFiles();
         _files.Clear();
+        _failedItems.Clear();
         _filesList.Items.Clear();
         AppendLog($"Список файлов очищен. Удалено из списка: {count}.");
         UpdateControls();
@@ -631,6 +637,26 @@ public sealed partial class MainForm : Form
         }
     }
 
+    private void CopyLogButton_Click(object? sender, EventArgs e)
+    {
+        if (_logBox.TextLength == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            Clipboard.SetText(_logBox.Text);
+        }
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.ExternalException or ThreadStateException)
+        {
+            AppendLog("Не удалось скопировать журнал в буфер обмена: " + ex.Message);
+            return;
+        }
+
+        AppendLog("Журнал скопирован в буфер обмена.");
+    }
+
     private async void SendButton_Click(object? sender, EventArgs e)
     {
         if (_sending || _loadingTargets || _archiving)
@@ -660,32 +686,104 @@ public sealed partial class MainForm : Form
             return;
         }
 
+        if (!ConfirmOfflineTargets(targets))
+        {
+            return;
+        }
+
+        var items = TransferPlanner.CreateItems(_files.ToArray(), targets);
+        if (items.Count == 0)
+        {
+            return;
+        }
+
+        await RunTransferAsync(items, isRetry: false);
+    }
+
+    private async void RetryButton_Click(object? sender, EventArgs e)
+    {
+        if (_sending || _loadingTargets || _archiving)
+        {
+            return;
+        }
+
+        if (_transferQueue is null)
+        {
+            MessageBox.Show(this, "tailscale.exe не найден. Укажите путь к нему в настройках программы.",
+                "TailSend", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        var items = GetRetryItems();
+        if (items.Count == 0)
+        {
+            _failedItems.Clear();
+            UpdateControls();
+            return;
+        }
+
+        if (!ConfirmOfflineTargets(items.Select(item => item.Target).ToList()))
+        {
+            return;
+        }
+
+        await RunTransferAsync(items, isRetry: true);
+    }
+
+    private bool ConfirmOfflineTargets(IReadOnlyList<TaildropTarget> targets)
+    {
         var offlineTargets = targets
+            .GroupBy(target => target.Address, StringComparer.OrdinalIgnoreCase)
+            .Select(group => group.First())
             .Where(target => target.Availability == TaildropAvailability.Offline)
             .ToList();
-        if (offlineTargets.Count > 0)
+        if (offlineTargets.Count == 0)
         {
-            var offlineWarning = offlineTargets.Count == 1
-                ? $"Устройство «{offlineTargets[0].Name}» помечено как офлайн."
-                : "Некоторые устройства помечены как офлайн:\n"
-                    + string.Join("\n", offlineTargets.Select(target => $"• «{target.Name}»"));
-            var answer = MessageBox.Show(
-                this,
-                offlineWarning
-                + "\n\nTaildrop всё равно попробует отправить файлы, но передача может не состояться. Продолжить?",
-                "Есть офлайн-устройства",
-                MessageBoxButtons.YesNo,
-                MessageBoxIcon.Warning,
-                MessageBoxDefaultButton.Button2);
-            if (answer != DialogResult.Yes)
+            return true;
+        }
+
+        var offlineWarning = offlineTargets.Count == 1
+            ? $"Устройство «{offlineTargets[0].Name}» помечено как офлайн."
+            : "Некоторые устройства помечены как офлайн:\n"
+                + string.Join("\n", offlineTargets.Select(target => $"• «{target.Name}»"));
+        var answer = MessageBox.Show(
+            this,
+            offlineWarning
+            + "\n\nTaildrop всё равно попробует отправить файлы, но передача может не состояться. Продолжить?",
+            "Есть офлайн-устройства",
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Warning,
+            MessageBoxDefaultButton.Button2);
+        return answer == DialogResult.Yes;
+    }
+
+    private List<TransferItem> GetRetryItems()
+    {
+        if (_failedItems.Count == 0)
+        {
+            return [];
+        }
+
+        var currentFiles = new HashSet<string>(_files, StringComparer.OrdinalIgnoreCase);
+        var currentTargets = _targetList.Items
+            .OfType<TaildropTarget>()
+            .ToDictionary(target => target.Address, StringComparer.OrdinalIgnoreCase);
+        var items = new List<TransferItem>();
+        foreach (var item in _failedItems)
+        {
+            if (currentFiles.Contains(item.FilePath)
+                && currentTargets.TryGetValue(item.Target.Address, out var target))
             {
-                return;
+                items.Add(new TransferItem(item.FilePath, target));
             }
         }
 
-        var files = _files.ToArray();
-        var items = TransferPlanner.CreateItems(files, targets);
-        if (items.Count == 0)
+        return items;
+    }
+
+    private async Task RunTransferAsync(IReadOnlyList<TransferItem> items, bool isRetry)
+    {
+        if (_transferQueue is null || items.Count == 0)
         {
             return;
         }
@@ -695,10 +793,20 @@ public sealed partial class MainForm : Form
         _sending = true;
         _progressBar.Maximum = items.Count;
         _progressBar.Value = 0;
+        var fileCount = items
+            .Select(item => item.FilePath)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Count();
+        var distinctTargets = items
+            .Select(item => item.Target)
+            .GroupBy(target => target.Address, StringComparer.OrdinalIgnoreCase)
+            .Select(group => group.First())
+            .ToList();
         AppendLog(
-            $"Начинаю отправку: файлов — {files.Length}, устройств — {targets.Count}, "
+            $"{(isRetry ? "Повторяю ошибки" : "Начинаю отправку")}: файлов — {fileCount}, "
+            + $"устройств — {distinctTargets.Count}, "
             + $"всего отправок — {items.Count}. Устройства: "
-            + string.Join(", ", targets.Select(target => $"«{target.Name}»")) + ".");
+            + string.Join(", ", distinctTargets.Select(target => $"«{target.Name}»")) + ".");
         UpdateControls();
 
         TransferResult? result = null;
@@ -707,6 +815,8 @@ public sealed partial class MainForm : Form
         {
             var progress = new InlineProgress<TransferProgress>(HandleTransferProgress);
             result = await _transferQueue.SendAsync(items, progress, stopCts.Token);
+            _failedItems.Clear();
+            _failedItems.AddRange(result.Outcomes.Where(outcome => !outcome.Succeeded).Select(outcome => outcome.Item));
         }
         catch (Exception ex)
         {
@@ -883,8 +993,43 @@ public sealed partial class MainForm : Form
             && _files.Count > 0
             && _transferQueue is not null;
         _stopButton.Enabled = _sending && _sendStopCts is { IsCancellationRequested: false };
+        var retryCount = GetRetryItems().Count;
+        _retryButton.Enabled = !busy && retryCount > 0;
+        _retryButton.Text = retryCount > 0 ? $"Повторить ошибки ({retryCount})" : "Повторить ошибки";
         _filesList.Enabled = !busy;
         _progressBar.Enabled = !busy;
+        UpdateFilesSummary();
+    }
+
+    private void UpdateFilesSummary()
+    {
+        if (_files.Count == 0)
+        {
+            _filesHintLabel.Text =
+                "Файлы и папки можно перетащить в список. Папки отправляются как ZIP-архивы.";
+            return;
+        }
+
+        long totalBytes = 0;
+        foreach (var path in _files)
+        {
+            try
+            {
+                var info = new FileInfo(path);
+                if (info.Exists)
+                {
+                    totalBytes += info.Length;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+            {
+                // Исчезнувший файл не должен ломать обновление сводки.
+            }
+        }
+
+        _filesHintLabel.Text =
+            $"Файлов: {_files.Count} · суммарный размер: {FormatFileSize(totalBytes)}. "
+            + "Папки отправляются как ZIP-архивы.";
     }
 
     private void AdjustFileColumns()

@@ -27,10 +27,12 @@ public sealed partial class MainForm
 
     private readonly Button _sendButton = new();
     private readonly Button _stopButton = new();
+    private readonly Button _retryButton = new();
     private readonly ProgressBar _progressBar = new();
     private readonly Label _statusLabel = new();
 
     private readonly TextBox _logBox = new();
+    private readonly Button _copyLogButton = new();
 
     private void InitializeComponent()
     {
@@ -262,7 +264,7 @@ public sealed partial class MainForm
         var actions = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            ColumnCount = 3,
+            ColumnCount = 4,
             RowCount = 1,
             BackColor = Color.White,
             Margin = new Padding(0),
@@ -270,11 +272,12 @@ public sealed partial class MainForm
         };
         actions.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         actions.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        actions.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
         actions.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
 
         _sendButton.Text = "Отправить файлы";
-        _sendButton.Width = 158;
+        _sendButton.Width = 150;
         _sendButton.Height = 36;
         _sendButton.Margin = new Padding(0, 2, 10, 0);
         _sendButton.TabIndex = 8;
@@ -283,13 +286,23 @@ public sealed partial class MainForm
         actions.Controls.Add(_sendButton, 0, 0);
 
         _stopButton.Text = "Остановить после текущего";
-        _stopButton.Width = 222;
+        _stopButton.Width = 210;
         _stopButton.Height = 36;
-        _stopButton.Margin = new Padding(0, 2, 14, 0);
+        _stopButton.Margin = new Padding(0, 2, 10, 0);
         _stopButton.TabIndex = 9;
         _stopButton.Enabled = false;
         StyleSecondaryButton(_stopButton);
         actions.Controls.Add(_stopButton, 1, 0);
+
+        _retryButton.Text = "Повторить ошибки";
+        _retryButton.Width = 190;
+        _retryButton.Height = 36;
+        _retryButton.Margin = new Padding(0, 2, 12, 0);
+        _retryButton.TabIndex = 10;
+        _retryButton.Enabled = false;
+        _retryButton.AccessibleName = "Повторить неудачные отправки";
+        StyleSecondaryButton(_retryButton);
+        actions.Controls.Add(_retryButton, 2, 0);
 
         _progressBar.Dock = DockStyle.Fill;
         _progressBar.Anchor = AnchorStyles.Left | AnchorStyles.Right;
@@ -299,7 +312,7 @@ public sealed partial class MainForm
         _progressBar.Maximum = 1;
         _progressBar.Style = ProgressBarStyle.Continuous;
         _progressBar.AccessibleName = "Прогресс отправки";
-        actions.Controls.Add(_progressBar, 2, 0);
+        actions.Controls.Add(_progressBar, 3, 0);
 
         layout.Controls.Add(actions, 0, 1);
 
@@ -309,7 +322,7 @@ public sealed partial class MainForm
         _statusLabel.Font = new Font("Segoe UI", 9.25F);
         _statusLabel.Margin = new Padding(0, 2, 0, 0);
         _statusLabel.TextAlign = ContentAlignment.MiddleLeft;
-        _statusLabel.Text = "Выберите устройство и файлы, затем нажмите «Отправить файлы».";
+        _statusLabel.Text = "Отметьте устройства и добавьте файлы, затем нажмите «Отправить файлы».";
         layout.Controls.Add(_statusLabel, 0, 2);
 
         card.Controls.Add(layout);
@@ -323,10 +336,24 @@ public sealed partial class MainForm
         card.Padding = new Padding(14, 8, 14, 12);
 
         var layout = CreateCardLayout(rowCount: 2);
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 24F));
+        layout.ColumnCount = 2;
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 26F));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
 
         layout.Controls.Add(CreateSectionTitle("Журнал"), 0, 0);
+
+        _copyLogButton.Text = "Копировать журнал";
+        _copyLogButton.Width = 146;
+        _copyLogButton.Height = 24;
+        _copyLogButton.Margin = new Padding(0);
+        _copyLogButton.TabIndex = 11;
+        _copyLogButton.AccessibleName = "Копировать журнал в буфер обмена";
+        StyleSecondaryButton(_copyLogButton);
+        _copyLogButton.Font = new Font("Segoe UI", 8.5F);
+        _copyLogButton.Anchor = AnchorStyles.Right;
+        layout.Controls.Add(_copyLogButton, 1, 0);
 
         _logBox.Dock = DockStyle.Fill;
         _logBox.Multiline = true;
@@ -340,6 +367,7 @@ public sealed partial class MainForm
         _logBox.TabStop = false;
         _logBox.AccessibleName = "Журнал операций";
         layout.Controls.Add(_logBox, 0, 1);
+        layout.SetColumnSpan(_logBox, 2);
 
         card.Controls.Add(layout);
         return card;
