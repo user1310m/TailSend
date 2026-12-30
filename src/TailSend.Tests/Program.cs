@@ -30,6 +30,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("Обновления: проверка последнего релиза GitHub", Tests.UpdateChecksLatestRelease),
     ("Обновления: подготовка портативного пакета", Tests.UpdatePreparesPortablePackage),
     ("Обновления: неверная SHA-256 отклоняется", Tests.UpdateRejectsChecksumMismatch),
+    ("Обновления: задачи установщика и версия файла", Tests.UpdatePolicyKeepsTasksAndReadsFileVersion),
     ("Папка упаковывается в ZIP", Tests.FolderArchiveContainsSourceTree),
     ("Имена временных архивов уникальны", Tests.FolderArchiveNamesAreUnique),
     ("Ошибки упаковки папок", Tests.FolderArchiveErrors)
@@ -762,6 +763,27 @@ internal static class Tests
         var mismatch = await Check.ThrowsAsync<UpdateException>(() =>
             service.PrepareUpdateAsync(check.Latest!, installedLayout: false, architecture: "x64"));
         Check.Contains("не совпала с SHA256SUMS.txt", mismatch.Message);
+    }
+
+    public static Task UpdatePolicyKeepsTasksAndReadsFileVersion()
+    {
+        Check.Equal("desktopicon,contextmenu", UpdatePolicy.BuildInstallerTasks(true, true));
+        Check.Equal("desktopicon", UpdatePolicy.BuildInstallerTasks(true, false));
+        Check.Equal("contextmenu", UpdatePolicy.BuildInstallerTasks(false, true));
+        Check.Equal(string.Empty, UpdatePolicy.BuildInstallerTasks(false, false));
+
+        var processPath = Environment.ProcessPath ?? string.Empty;
+        Check.True(processPath.Length > 0, "путь к тестовому EXE определён");
+        var version = new Version(0, 0);
+        Check.True(UpdateVersion.TryGetFileVersion(processPath, out version),
+            "версия тестового EXE прочитана");
+        Check.True(version.Major >= 1, "версия файла не нулевая");
+        var missing = Path.Combine(
+            Path.GetTempPath(),
+            "TailSend-missing-" + Guid.NewGuid().ToString("N") + ".exe");
+        Check.True(!UpdateVersion.TryGetFileVersion(missing, out _),
+            "отсутствующий файл не имеет версии");
+        return Task.CompletedTask;
     }
 
     private static string BuildReleaseJson(string zipUrl, string checksumsUrl, long zipSize) =>

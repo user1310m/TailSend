@@ -42,6 +42,42 @@ jobs:
         shell: pwsh
         run: ./build.ps1 -Installer
 
+      - name: Smoke-test installer version guard
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist\TailSend-Setup-*-x64.exe | Select-Object -First 1).FullName
+          if (-not $setup) { throw 'The x64 installer was not built.' }
+          $installDir = Join-Path $env:RUNNER_TEMP 'TailSendInstallSmoke'
+          $commonArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', "/DIR=$installDir", '/TASKS=', '/NOICONS')
+
+          function Invoke-TailSendSetup {
+              param([bool]$Force = $false)
+              $arguments = @($commonArgs)
+              if ($Force) { $arguments += '/FORCE' }
+              $process = Start-Process -FilePath $setup -ArgumentList $arguments -PassThru -Wait
+              return $process.ExitCode
+          }
+
+          $code = Invoke-TailSendSetup
+          if ($code -ne 0) { throw "Initial silent install failed with exit code $code." }
+          if (-not (Test-Path -LiteralPath (Join-Path $installDir 'TailSend.exe'))) {
+              throw 'TailSend.exe was not found after the initial install.'
+          }
+
+          $code = Invoke-TailSendSetup
+          if ($code -eq 0) { throw 'The installer allowed a same-version reinstall without /FORCE.' }
+          Write-Host "Same-version reinstall was refused with exit code $code."
+
+          $code = Invoke-TailSendSetup -Force $true
+          if ($code -ne 0) { throw "Reinstall with /FORCE failed with exit code $code." }
+          Write-Host 'Reinstall with /FORCE succeeded.'
+
+          $uninstaller = Join-Path $installDir 'unins000.exe'
+          if (Test-Path -LiteralPath $uninstaller) {
+              $process = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru -Wait
+              if ($process.ExitCode -ne 0) { throw "Silent uninstall failed with exit code $($process.ExitCode)." }
+          }
+
       - name: Upload packages
         uses: actions/upload-artifact@v4
         with:

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.IO.Compression;
 using System.Net;
@@ -83,6 +84,47 @@ public static class UpdateVersion
 
     public static bool IsNewer(Version candidate, Version current) =>
         Normalize(candidate).CompareTo(Normalize(current)) > 0;
+
+    public static bool TryGetFileVersion(string filePath, out Version version)
+    {
+        version = new Version(0, 0, 0);
+        try
+        {
+            var info = FileVersionInfo.GetVersionInfo(filePath);
+            if (!Version.TryParse(info.FileVersion, out var parsed))
+            {
+                return false;
+            }
+
+            version = Normalize(parsed);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException
+            or UnauthorizedAccessException
+            or ArgumentException)
+        {
+            return false;
+        }
+    }
+}
+
+public static class UpdatePolicy
+{
+    public static string BuildInstallerTasks(bool desktopIcon, bool contextMenu)
+    {
+        var tasks = new List<string>();
+        if (desktopIcon)
+        {
+            tasks.Add("desktopicon");
+        }
+
+        if (contextMenu)
+        {
+            tasks.Add("contextmenu");
+        }
+
+        return string.Join(",", tasks);
+    }
 }
 
 public sealed record ReleaseAsset(string Name, string DownloadUrl, long Size);

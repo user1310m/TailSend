@@ -133,6 +133,8 @@ internal static class AppUpdateHelper
                 }
 
                 var installerLog = Path.Combine(options.UpdateDirectory, "installer.log");
+                var tasks = DetectInstallerTasks();
+                AppendLog(logPath, "Preserving installer tasks: " + (tasks.Length == 0 ? "(none)" : tasks));
                 var startInfo = new ProcessStartInfo
                 {
                     FileName = options.InstallerPath,
@@ -147,7 +149,7 @@ internal static class AppUpdateHelper
                              "/NORESTART",
                              "/SP-",
                              "/DIR=" + options.TargetDirectory,
-                             "/TASKS=",
+                             "/TASKS=" + tasks,
                              "/LOG=" + installerLog
                          })
                 {
@@ -172,6 +174,10 @@ internal static class AppUpdateHelper
                 {
                     throw new UpdateException("Папка с новой версией не найдена.");
                 }
+
+                EnsurePortableUpdateIsNewer(
+                    Path.Combine(options.StagingDirectory, "TailSend.exe"),
+                    options.ExecutablePath);
 
                 foreach (var sourcePath in Directory.EnumerateFiles(
                              options.StagingDirectory,
@@ -275,6 +281,52 @@ internal static class AppUpdateHelper
         catch (ArgumentException)
         {
             // Процесс уже завершился — можно продолжать.
+        }
+    }
+
+    internal static string DetectInstallerTasks()
+    {
+        var desktopDirectory = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+        var desktopShortcut = string.IsNullOrWhiteSpace(desktopDirectory)
+            ? string.Empty
+            : Path.Combine(desktopDirectory, "TailSend.lnk");
+        return BuildInstallerTasks(desktopShortcut, ExplorerContextMenu.HasEntries());
+    }
+
+    internal static string BuildInstallerTasks(string desktopShortcutPath, bool contextMenu)
+    {
+        var desktopIcon = !string.IsNullOrWhiteSpace(desktopShortcutPath)
+            && File.Exists(desktopShortcutPath);
+        return UpdatePolicy.BuildInstallerTasks(desktopIcon, contextMenu);
+    }
+
+    internal static void EnsurePortableUpdateIsNewer(
+        string stagedExecutablePath,
+        string installedExecutablePath)
+    {
+        if (!File.Exists(stagedExecutablePath))
+        {
+            throw new UpdateException("В распакованном архиве нет TailSend.exe.");
+        }
+
+        if (!File.Exists(installedExecutablePath))
+        {
+            throw new UpdateException("Текущий TailSend.exe не найден.");
+        }
+
+        if (!UpdateVersion.TryGetFileVersion(stagedExecutablePath, out var candidateVersion)
+            || !UpdateVersion.TryGetFileVersion(installedExecutablePath, out var installedVersion))
+        {
+            throw new UpdateException(
+                "Не удалось определить версию TailSend.exe для проверки обновления.");
+        }
+
+        if (!UpdateVersion.IsNewer(candidateVersion, installedVersion))
+        {
+            throw new UpdateException(
+                $"Версия нового TailSend.exe ({UpdateVersion.ToText(candidateVersion)}) "
+                + $"не новее установленной ({UpdateVersion.ToText(installedVersion)}). "
+                + "Обновление отменено.");
         }
     }
 
