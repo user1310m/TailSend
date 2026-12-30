@@ -1,4 +1,6 @@
 using System.IO.Compression;
+using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using TailSend.Core;
@@ -24,6 +26,10 @@ var tests = new (string Name, Func<Task> Run)[]
     ("CLI: отправка на два устройства", Tests.CliSendsFilesToTwoTargets),
     ("CLI: неизвестное устройство", Tests.CliUnknownTarget),
     ("CLI: ошибка отправки даёт код 1", Tests.CliReportsFailedTransfer),
+    ("Обновления: версии и выбор ассетов", Tests.UpdateVersionsAndAssets),
+    ("Обновления: проверка последнего релиза GitHub", Tests.UpdateChecksLatestRelease),
+    ("Обновления: подготовка портативного пакета", Tests.UpdatePreparesPortablePackage),
+    ("Обновления: неверная SHA-256 отклоняется", Tests.UpdateRejectsChecksumMismatch),
     ("Папка упаковывается в ZIP", Tests.FolderArchiveContainsSourceTree),
     ("Имена временных архивов уникальны", Tests.FolderArchiveNamesAreUnique),
     ("Ошибки упаковки папок", Tests.FolderArchiveErrors)
@@ -552,6 +558,252 @@ internal static class Tests
         Check.Contains("Готово: успешно 0, ошибок 1.", output.ToString());
     }
 
+    public static Task UpdateVersionsAndAssets()
+    {
+        Check.True(UpdateVersion.TryParseTag("v1.5.0", out var parsed), "тег v1.5.0 разобран");
+        Check.Equal("1.5.0", UpdateVersion.ToText(parsed));
+        Check.True(UpdateVersion.IsNewer(new Version(1, 5, 0), new Version(1, 4, 9)),
+            "1.5.0 новее 1.4.9");
+        Check.True(!UpdateVersion.IsNewer(new Version(1, 5, 0), new Version(1, 5, 0, 0)),
+            "1.5.0 не новее 1.5.0.0");
+        Check.True(!UpdateVersion.TryParseTag("latest", out _), "нечисловой тег отклонён");
+        Check.True(!UpdateVersion.TryParseTag("v1", out _), "неполная версия отклонена");
+
+        var assets = new ReleaseAsset[]
+        {
+            new("TailSend-1.5.0-win-x64.zip", "https://example.test/portable-x64.zip", 10),
+            new("TailSend-1.5.0-win-arm64.zip", "https://example.test/portable-arm64.zip", 11),
+            new("TailSend-Setup-1.5.0-x64.exe", "https://example.test/setup-x64.exe", 12),
+            new("TailSend-Setup-1.5.0-arm64.exe", "https://example.test/setup-arm64.exe", 13),
+            new("SHA256SUMS.txt", "https://example.test/SHA256SUMS.txt", 14)
+        };
+        var release = new ReleaseInfo(
+            "v1.5.0",
+            new Version(1, 5, 0),
+            "TailSend 1.5.0",
+            "https://example.test/release",
+            string.Empty,
+            assets);
+        Check.Equal("TailSend-Setup-1.5.0-arm64.exe",
+            UpdateService.FindInstallerAsset(release, "arm64")?.Name);
+        Check.Equal("TailSend-1.5.0-win-x64.zip",
+            UpdateService.FindPortableAsset(release, "x64")?.Name);
+        Check.Equal("SHA256SUMS.txt", UpdateService.FindChecksumsAsset(release)?.Name);
+
+        var hash = new string('a', 64);
+        var sums = $"{hash}  TailSend-1.5.0-win-x64.zip\n"
+            + $"{new string('b', 64)}  TailSend-Setup-1.5.0-x64.exe\n";
+        Check.Equal(hash, UpdateService.FindExpectedSha256(sums, "TailSend-1.5.0-win-x64.zip"));
+        Check.True(UpdateService.FindExpectedSha256(sums, "TailSend-1.5.0-win-arm64.zip") is null,
+            "отсутствующая сумма не найдена");
+        return Task.CompletedTask;
+    }
+
+    public static async Task UpdateChecksLatestRelease()
+    {
+        var releaseJson = BuildReleaseJson(
+            "https://example.test/TailSend-1.5.0-win-x64.zip",
+            "https://example.test/SHA256SUMS.txt",
+            1234);
+        var handler = new StubHttpMessageHandler(request =>
+            new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(releaseJson, Encoding.UTF8, "application/json")
+            });
+        using var http = new HttpClient(handler);
+        var service = new UpdateService(http, "https://api.test/repo", new Version(1, 4, 0));
+
+        var result = await service.CheckForUpdatesAsync();
+
+        Check.True(result.IsUpdateAvailable, "доступно обновление 1.5.0 для 1.4.0");
+        Check.Equal("1.5.0", UpdateVersion.ToText(result.Latest!.Version));
+        Check.Equal("TailSend 1.5.0", result.Latest.ReleaseName);
+        Check.Equal("https://github.com/user1310m/TailSend/releases/tag/v1.5.0",
+            result.Latest.ReleaseUrl);
+        Check.Contains("Проверка обновлений", result.Latest.Body);
+        Check.Equal(2, result.Latest.Assets.Count, "разобраны оба ассета релиза");
+        Check.Equal("https://example.test/TailSend-1.5.0-win-x64.zip",
+            result.Latest.Assets[0].DownloadUrl);
+        Check.True(handler.Requests.Count == 1, "выполнен один запрос к GitHub");
+        Check.Equal("https://api.test/repo/releases/latest",
+            handler.Requests[0].RequestUri!.AbsoluteUri);
+        Check.Contains("TailSend/1.4.0", handler.Requests[0].Headers.UserAgent.ToString());
+        Check.True(handler.Requests[0].Headers.Accept.Any(
+                header => header.MediaType == "application/vnd.github+json"),
+            "запрошен JSON GitHub API");
+
+        var current = new UpdateService(http, "https://api.test/repo", new Version(1, 5, 0));
+        var upToDate = await current.CheckForUpdatesAsync();
+        Check.True(!upToDate.IsUpdateAvailable, "та же версия не считается обновлением");
+    }
+
+    public static async Task UpdatePreparesPortablePackage()
+    {
+        var zipBytes = CreateUpdateZipBytes(
+            ("TailSend.exe", "new TailSend executable"),
+            ("TailSend.Cli.exe", "new CLI"),
+            ("README.md", "readme"));
+        var sha = Convert.ToHexString(SHA256.HashData(zipBytes)).ToLowerInvariant();
+        var sums = $"{sha}  TailSend-1.5.0-win-x64.zip\n";
+        var releaseJson = BuildReleaseJson(
+            "https://example.test/TailSend-1.5.0-win-x64.zip",
+            "https://example.test/SHA256SUMS.txt",
+            zipBytes.Length);
+        var handler = new StubHttpMessageHandler(request =>
+        {
+            var url = request.RequestUri!.AbsoluteUri;
+            if (url.EndsWith("/releases/latest", StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(releaseJson, Encoding.UTF8, "application/json")
+                };
+            }
+
+            if (url.EndsWith("/SHA256SUMS.txt", StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(sums, Encoding.UTF8, "text/plain")
+                };
+            }
+
+            if (url.EndsWith(".zip", StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent(zipBytes)
+                };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+        using var http = new HttpClient(handler);
+        var service = new UpdateService(http, "https://api.test/repo", new Version(1, 4, 0));
+        var check = await service.CheckForUpdatesAsync();
+        var progressEvents = new List<UpdateProgress>();
+
+        var prepared = await service.PrepareUpdateAsync(
+            check.Latest!,
+            installedLayout: false,
+            architecture: "x64",
+            new InlineProgress<UpdateProgress>(progressEvents.Add));
+        try
+        {
+            Check.Equal(UpdatePackageMode.Portable, prepared.Mode);
+            Check.Equal(zipBytes.Length, new FileInfo(prepared.AssetPath).Length,
+                "скачан весь архив");
+            Check.Equal(sha, prepared.Sha256, "SHA-256 совпал с SHA256SUMS.txt");
+            Check.True(prepared.StagingDirectory is not null, "создана папка распаковки");
+            Check.True(File.Exists(Path.Combine(prepared.StagingDirectory!, "TailSend.exe")),
+                "новый TailSend.exe распакован");
+            Check.True(File.Exists(Path.Combine(prepared.StagingDirectory!, "TailSend.Cli.exe")),
+                "новый TailSend.Cli.exe распакован");
+            Check.True(progressEvents.Any(item => item.Stage == "download" && item.BytesReceived > 0),
+                "прогресс загрузки передан");
+            Check.True(progressEvents.Any(item => item.Stage == "checksum"), "этап проверки передан");
+            Check.True(progressEvents.Any(item => item.Stage == "extract"), "этап распаковки передан");
+            Check.True(progressEvents.Any(item => item.Stage == "done"), "этап завершения передан");
+        }
+        finally
+        {
+            if (Directory.Exists(prepared.UpdateDirectory))
+            {
+                Directory.Delete(prepared.UpdateDirectory, recursive: true);
+            }
+        }
+    }
+
+    public static async Task UpdateRejectsChecksumMismatch()
+    {
+        var zipBytes = CreateUpdateZipBytes(("TailSend.exe", "new TailSend executable"));
+        var wrongSums = $"{new string('0', 64)}  TailSend-1.5.0-win-x64.zip\n";
+        var releaseJson = BuildReleaseJson(
+            "https://example.test/TailSend-1.5.0-win-x64.zip",
+            "https://example.test/SHA256SUMS.txt",
+            zipBytes.Length);
+        var handler = new StubHttpMessageHandler(request =>
+        {
+            var url = request.RequestUri!.AbsoluteUri;
+            if (url.EndsWith("/releases/latest", StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(releaseJson, Encoding.UTF8, "application/json")
+                };
+            }
+
+            if (url.EndsWith("/SHA256SUMS.txt", StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(wrongSums, Encoding.UTF8, "text/plain")
+                };
+            }
+
+            if (url.EndsWith(".zip", StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent(zipBytes)
+                };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+        using var http = new HttpClient(handler);
+        var service = new UpdateService(http, "https://api.test/repo", new Version(1, 4, 0));
+        var check = await service.CheckForUpdatesAsync();
+
+        var missingInstaller = await Check.ThrowsAsync<UpdateException>(() =>
+            service.PrepareUpdateAsync(check.Latest!, installedLayout: true, architecture: "x64"));
+        Check.Contains("не найден установщик", missingInstaller.Message);
+
+        var mismatch = await Check.ThrowsAsync<UpdateException>(() =>
+            service.PrepareUpdateAsync(check.Latest!, installedLayout: false, architecture: "x64"));
+        Check.Contains("не совпала с SHA256SUMS.txt", mismatch.Message);
+    }
+
+    private static string BuildReleaseJson(string zipUrl, string checksumsUrl, long zipSize) =>
+        JsonSerializer.Serialize(new
+        {
+            tag_name = "v1.5.0",
+            name = "TailSend 1.5.0",
+            html_url = "https://github.com/user1310m/TailSend/releases/tag/v1.5.0",
+            body = "## Что нового\n- Проверка обновлений",
+            assets = new object[]
+            {
+                new
+                {
+                    name = "TailSend-1.5.0-win-x64.zip",
+                    browser_download_url = zipUrl,
+                    size = zipSize
+                },
+                new
+                {
+                    name = "SHA256SUMS.txt",
+                    browser_download_url = checksumsUrl,
+                    size = 64
+                }
+            }
+        });
+
+    private static byte[] CreateUpdateZipBytes(params (string Name, string Content)[] entries)
+    {
+        using var stream = new MemoryStream();
+        using (var archive = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            foreach (var (name, content) in entries)
+            {
+                var entry = archive.CreateEntry(name);
+                using var writer = new StreamWriter(entry.Open(), new UTF8Encoding(false));
+                writer.Write(content);
+            }
+        }
+
+        return stream.ToArray();
+    }
+
     public static Task FolderArchiveContainsSourceTree()
     {
         using var temp = new TempDirectory();
@@ -782,6 +1034,21 @@ internal static class TestEnvironment
 internal sealed class InlineProgress<T>(Action<T> handler) : IProgress<T>
 {
     public void Report(T value) => handler(value);
+}
+
+internal sealed class StubHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> handler)
+    : HttpMessageHandler
+{
+    public List<HttpRequestMessage> Requests { get; } = [];
+
+    protected override Task<HttpResponseMessage> SendAsync(
+        HttpRequestMessage request,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Requests.Add(request);
+        return Task.FromResult(handler(request));
+    }
 }
 
 internal static class Check

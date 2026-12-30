@@ -1,5 +1,6 @@
 using System.Drawing;
 using System.Windows.Forms;
+using TailSend.Core;
 
 namespace TailSend.App;
 
@@ -34,6 +35,9 @@ public sealed partial class MainForm
 
     private readonly TextBox _logBox = new();
     private readonly Button _copyLogButton = new();
+    private readonly Label _versionFooterLabel = new();
+    private readonly LinkLabel _githubLink = new();
+    private readonly Button _checkUpdatesButton = new();
 
     private void InitializeComponent()
     {
@@ -42,8 +46,8 @@ public sealed partial class MainForm
         AutoScaleDimensions = new SizeF(96F, 96F);
         AutoScaleMode = AutoScaleMode.Dpi;
         BackColor = BackgroundColor;
-        ClientSize = new Size(840, 820);
-        MinimumSize = new Size(760, 720);
+        ClientSize = new Size(840, 852);
+        MinimumSize = new Size(760, 744);
         StartPosition = FormStartPosition.CenterScreen;
         Text = "TailSend — отправка файлов через Taildrop";
         Font = new Font("Segoe UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
@@ -54,7 +58,7 @@ public sealed partial class MainForm
             Dock = DockStyle.Fill,
             BackColor = BackgroundColor,
             ColumnCount = 1,
-            RowCount = 5,
+            RowCount = 6,
             Padding = new Padding(20, 12, 20, 16)
         };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
@@ -63,12 +67,14 @@ public sealed partial class MainForm
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 138F));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 150F));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 30F));
 
         root.Controls.Add(CreateHeader(), 0, 0);
         root.Controls.Add(CreateTargetCard(), 0, 1);
         root.Controls.Add(CreateFilesCard(), 0, 2);
         root.Controls.Add(CreateTransferCard(), 0, 3);
         root.Controls.Add(CreateLogCard(), 0, 4);
+        root.Controls.Add(CreateFooter(), 0, 5);
 
         Controls.Add(root);
         ResumeLayout(performLayout: true);
@@ -382,6 +388,49 @@ public sealed partial class MainForm
 
         card.Controls.Add(layout);
         return card;
+    }
+
+    private Panel CreateFooter()
+    {
+        var footer = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = BackgroundColor,
+            Margin = new Padding(0)
+        };
+
+        _versionFooterLabel.AutoSize = true;
+        _versionFooterLabel.ForeColor = MutedColor;
+        _versionFooterLabel.Font = new Font("Segoe UI", 8.5F);
+        _versionFooterLabel.Location = new Point(1, 5);
+        _versionFooterLabel.Text = "Версия " + UpdateVersion.ToText(UpdateVersion.Current);
+
+        _githubLink.AutoSize = true;
+        _githubLink.ForeColor = MutedColor;
+        _githubLink.Font = new Font("Segoe UI", 8.5F);
+        _githubLink.Location = new Point(112, 5);
+        _githubLink.Text = "GitHub: user1310m/TailSend";
+        _githubLink.LinkColor = AccentColor;
+        _githubLink.ActiveLinkColor = AccentHoverColor;
+        _githubLink.VisitedLinkColor = AccentColor;
+        _githubLink.LinkBehavior = LinkBehavior.HoverUnderline;
+        _githubLink.TabIndex = 13;
+        _githubLink.AccessibleName = "Открыть страницу TailSend на GitHub";
+
+        _checkUpdatesButton.Text = "Проверить обновления";
+        _checkUpdatesButton.Width = 160;
+        _checkUpdatesButton.Height = 26;
+        _checkUpdatesButton.Location = new Point(footer.ClientSize.Width - _checkUpdatesButton.Width, 1);
+        _checkUpdatesButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        _checkUpdatesButton.TabIndex = 14;
+        _checkUpdatesButton.AccessibleName = "Проверить обновления TailSend на GitHub";
+        StyleSecondaryButton(_checkUpdatesButton);
+        _checkUpdatesButton.Font = new Font("Segoe UI", 8.5F);
+
+        footer.Controls.Add(_versionFooterLabel);
+        footer.Controls.Add(_githubLink);
+        footer.Controls.Add(_checkUpdatesButton);
+        return footer;
     }
 
     private static Panel CreateCard()

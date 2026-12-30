@@ -28,6 +28,7 @@ public sealed partial class MainForm : Form
     private bool _loadingTargets;
     private bool _sending;
     private bool _archiving;
+    private bool _checkingUpdates;
     private bool _targetsLoadedOnce;
     private bool _lastSilentRefreshFailed;
     private CancellationTokenSource? _sendStopCts;
@@ -70,6 +71,8 @@ public sealed partial class MainForm : Form
         _stopButton.Click += StopButton_Click;
         _retryButton.Click += RetryButton_Click;
         _copyLogButton.Click += CopyLogButton_Click;
+        _githubLink.LinkClicked += (_, _) => AppUpdateHelper.OpenExternalUrl(UpdateService.RepositoryUrl);
+        _checkUpdatesButton.Click += CheckUpdatesButton_Click;
 
         UpdateControls();
     }
@@ -78,6 +81,7 @@ public sealed partial class MainForm : Form
     {
         base.OnShown(e);
         AdjustFileColumns();
+        AppUpdateHelper.CleanupOldUpdates();
         AppendLog("TailSend запущен.");
         await RefreshTargetsAsync();
         if (!IsDisposed && !_refreshTimer.Enabled)
@@ -159,6 +163,7 @@ public sealed partial class MainForm : Form
     private void InitializeTrayIcon()
     {
         _trayMenu.Items.Add("Открыть TailSend", null, (_, _) => RestoreFromTray());
+        _trayMenu.Items.Add("Проверить обновления…", null, (_, _) => CheckUpdatesFromTray());
         _trayMenu.Items.Add(new ToolStripSeparator());
         _trayMenu.Items.Add("Выход", null, (_, _) => ExitFromTray());
         _trayIcon.ContextMenuStrip = _trayMenu;
@@ -267,6 +272,122 @@ public sealed partial class MainForm : Form
         }
 
         Close();
+    }
+
+    private async void CheckUpdatesButton_Click(object? sender, EventArgs e)
+    {
+        await CheckForUpdatesAsync();
+    }
+
+    private async void CheckUpdatesFromTray()
+    {
+        RestoreFromTray();
+        await CheckForUpdatesAsync();
+    }
+
+    private async Task CheckForUpdatesAsync()
+    {
+        if (_checkingUpdates)
+        {
+            return;
+        }
+
+        if (_sending || _archiving)
+        {
+            MessageBox.Show(
+                this,
+                "Дождитесь завершения текущей отправки или упаковки папки, затем повторите проверку обновлений.",
+                "Обновления TailSend",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
+            return;
+        }
+
+        _checkingUpdates = true;
+        _checkUpdatesButton.Enabled = false;
+        _checkUpdatesButton.Text = "Проверяю…";
+        var exitingForUpdate = false;
+        try
+        {
+            var service = new UpdateService();
+            var result = await service.CheckForUpdatesAsync();
+            if (IsDisposed)
+            {
+                return;
+            }
+
+            if (result.Latest is null)
+            {
+                MessageBox.Show(
+                    this,
+                    "На GitHub пока нет опубликованных релизов.",
+                    "Обновления TailSend",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+                return;
+            }
+
+            if (!result.IsUpdateAvailable)
+            {
+                MessageBox.Show(
+                    this,
+                    $"У вас установлена последняя версия TailSend — {service.CurrentVersionText}.",
+                    "Обновления TailSend",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+                return;
+            }
+
+            using var dialog = new UpdateDialog(service, result, AppUpdateHelper.IsInstalledLayout());
+            if (dialog.ShowDialog(this) != DialogResult.OK || dialog.PreparedUpdate is not { } prepared)
+            {
+                return;
+            }
+
+            try
+            {
+                AppUpdateHelper.LaunchApplyUpdate(prepared);
+                exitingForUpdate = true;
+                Close();
+            }
+            catch (Exception ex) when (ex is UpdateException
+                or IOException
+                or UnauthorizedAccessException
+                or InvalidOperationException
+                or System.ComponentModel.Win32Exception)
+            {
+                MessageBox.Show(
+                    this,
+                    "Не удалось запустить установку обновления:\n\n" + ex.Message,
+                    "Обновления TailSend",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (UpdateException ex)
+        {
+            if (!IsDisposed)
+            {
+                MessageBox.Show(
+                    this,
+                    "Не удалось проверить обновления.\n\n" + ex.Message,
+                    "Обновления TailSend",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+            }
+        }
+        finally
+        {
+            _checkingUpdates = false;
+            if (!exitingForUpdate && !IsDisposed)
+            {
+                _checkUpdatesButton.Text = "Проверить обновления";
+                _checkUpdatesButton.Enabled = true;
+            }
+        }
     }
 
     private void SaveWindowAndTargetSettings()

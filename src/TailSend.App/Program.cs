@@ -6,8 +6,13 @@ namespace TailSend.App;
 internal static class Program
 {
     [STAThread]
-    private static void Main(string[] args)
+    private static int Main(string[] args)
     {
+        if (AppUpdateHelper.IsApplyMode(args))
+        {
+            return AppUpdateHelper.RunApplyUpdate(args);
+        }
+
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
@@ -29,5 +34,6 @@ internal static class Program
         }
 
         Application.Run(new MainForm(initialPaths));
+        return 0;
     }
 }
